@@ -126,7 +126,6 @@ public class LandingReticle : MonoBehaviour
         }
         Vector3 pos = _player.BodyCenter;
         Vector3 vel = rb.linearVelocity;
-        Vector3 g = Physics.gravity * _player.GravityMultiplier;
         const float step = 0.08f;
         int count = 0;
         for (int i = 0; i < _arcPoints.Length; i++)
@@ -134,6 +133,7 @@ public class LandingReticle : MonoBehaviour
             _arcPoints[count++] = pos;
             if (end.HasValue && count > 2 && Vector3.Dot(end.Value - pos, vel) <= 0f)
                 break;
+            Vector3 g = _player.FlightAcceleration(vel);
             pos += vel * step + g * (0.5f * step * step);
             vel += g * step;
             if (count * step > _horizon)

@@ -380,7 +380,11 @@ namespace WaterSlides.Editor
             // Угол между крыльями острее (просьба 27.10.2026): 60° от бокового
             // направления назад → 60° между крыльями (было 35° → 110°).
             var wingsSo = new SerializedObject(wings.GetComponent<SlideSprayWings>());
-            wingsSo.FindProperty("_sideAngle").floatValue = 75f; // 30° между крыльями (27.10.2026: «ещё ближе»)
+            // 13.11.2026 (рилс DcuPEBfgEan): крылья растут от ступней (кости), каждое
+            // уходит назад-вбок к своей стенке — 64° (было 75° из одной точки по центру).
+            wingsSo.FindProperty("_sideAngle").floatValue = 64f;
+            wingsSo.FindProperty("_length").floatValue = 2.4f;
+            wingsSo.FindProperty("_width").floatValue = 1.4f;
             // Корень крыльев в районе ног (просьба 27.10.2026): +0.6 м от центра тела вперёд.
             wingsSo.FindProperty("_alongOffset").floatValue = 0.6f;
             wingsSo.FindProperty("_tipRate").floatValue = 1500f;

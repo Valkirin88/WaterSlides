@@ -391,6 +391,22 @@ public class PlayerFlightRagdoll : MonoBehaviour
         }
     }
 
+    // Мгновенная смена скорости всей куклы (прыжок в воздухе): толчок только капсуле
+    // доходил до тела лишь через сварку головы — кукла висела и догоняла с опозданием,
+    // прыжок «не толкал тело вверх» (13.11.2026).
+    public void AddVelocityChange(Vector3 deltaVelocity)
+    {
+        if (!_active)
+            return;
+
+        for (int i = 0; i < _parts.Count; i++)
+        {
+            var body = _parts[i].Body;
+            if (!body.isKinematic)
+                body.AddForce(deltaVelocity, ForceMode.VelocityChange);
+        }
+    }
+
     void Deactivate()
     {
         _active = false;

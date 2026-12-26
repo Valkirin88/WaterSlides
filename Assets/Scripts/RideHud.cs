@@ -27,8 +27,17 @@ public class RideHud : MonoBehaviour
     Image _riskBadge;
     Text _riskBadgeLabel;
     float _riskBadgeShownAt;
+    float _badgeAlpha;
+    float _badgeMultiplier = 1f;
+    float _badgeHeat;
+    int _shownBadgeTenths = -1;
     Button _pauseButton;
     GameObject _pauseOverlay;
+    // Экран загрузки на время сборки новой трассы (WaterSlideCourse.IsGenerating).
+    GameObject _loadingOverlay;
+    Image _loadingBarFill;
+    Text _loadingTitle;
+    WaterSlides.WaterSlideCourse _course;
     Text _pauseBestText;
     RectTransform _safeArea;
     Rect _appliedSafeArea;
@@ -70,6 +79,21 @@ public class RideHud : MonoBehaviour
     [SerializeField] float _speedDisplaySmoothTime = 0.15f;
     [Tooltip("Множитель очков в жёлтой и красной зонах шкалы (скорость близко к пределу ближайшего поворота или выше него): награда за риск, складывается с ×3 ускоряющей полосы. 1 — выключить.")]
     [SerializeField] float _dangerMultiplier = 2f;
+    [Tooltip("Скорость (м/с), с которой множитель очков за скорость начинает расти от ×1. 10 м/с = 36 км/ч.")]
+    [SerializeField] float _speedBonusFromSpeed = 10f;
+    [Tooltip("Скорость (м/с), на которой множитель за скорость достигает наибольшего значения. 25 м/с = 90 км/ч.")]
+    [SerializeField] float _speedBonusFullSpeed = 25f;
+    [Tooltip("Наибольший множитель очков за скорость (плавно растёт от ×1 между двумя скоростями выше). Перемножается с бонусом жёлтой/красной зоны и ускоряющей полосы. 1 — выключить.")]
+    [SerializeField] float _speedMultiplierMax = 2f;
+    [Tooltip("Тряска цифры скорости в красной зоне (выше предела ближайшего поворота), пикселей холста. 0 — не трясти.")]
+    [SerializeField] float _redShakeAmplitude = 7f;
+    [Tooltip("Частота тряски цифры скорости в красной зоне, Гц.")]
+    [SerializeField] float _redShakeFrequency = 22f;
+    [Tooltip("Наклон цифры скорости при тряске в красной зоне, градусы.")]
+    [SerializeField] float _redShakeAngle = 4f;
+    float _redShake;            // огибающая тряски 0..1 (плавное включение/выключение)
+    Vector2 _speedTextBasePos;
+    bool _speedTextBaseKnown;
 
     const string BestKey = "WaterSlides.BestScore";
 
@@ -77,7 +101,6 @@ public class RideHud : MonoBehaviour
     float _best;
     bool _subscribed;
     int _shownScore = -1, _shownBest = -1, _shownSpeed = -1, _shownDangerStage = -1;
-    float _shownMultiplier = -1f;
 
     public float Score => _score;
 
@@ -131,19 +154,30 @@ public class RideHud : MonoBehaviour
             PlaceText(_scoreText, new Vector2(0f, 1f), new Vector2(151f, -39f), new Vector2(182f, 84f), TextAnchor.MiddleLeft, 58, Color.white);
             if (_bestText != null) _bestText.gameObject.SetActive(false);
 
-            // Плашка бонуса красной зоны «×2 ОЧКИ»: крупная огненная капсула прямо под
-            // панелью очков, по её ширине. Маленький кружок «×2» на углу (первый
-            // вариант 06.11.2026) читался плохо — пользователь попросил крупнее.
+            // Плашка множителя очков «×2,4 ОЧКИ»: капсула прямо ПОД спидометром (тот
+            // же якорь, что у группы скорости) — видна с ×2 и выше, число растёт вместе
+            // со скоростью, плашка при этом увеличивается и «разогревается» от синей
+            // к огненной. До 12.11.2026 была огненная «×2 ОЧКИ» под панелью очков,
+            // вспыхивала только в жёлтой/красной зоне — связь со скоростью не читалась.
+            // Маленький кружок «×2» на углу (первый вариант 06.11.2026) читался плохо.
             // Пивот в центре — пульс от центра.
             _riskBadge = EnsureImage(root, "HUD Risk Badge", HudBadgeSprite);
             var badgeRect = _riskBadge.rectTransform;
-            badgeRect.anchorMin = badgeRect.anchorMax = new Vector2(0f, 1f);
+            badgeRect.anchorMin = badgeRect.anchorMax = new Vector2(0.53f, 1f);
             badgeRect.pivot = new Vector2(0.5f, 0.5f);
-            badgeRect.anchoredPosition = new Vector2(34f + 155f, -36f - 98f - 14f - 48f);
+            badgeRect.anchoredPosition = new Vector2(0f, -30f - 126f - 6f - 48f);
             badgeRect.sizeDelta = new Vector2(288f, 96f);
+            // Подложку-капсулу пользователь попросил убрать (12.11.2026): остаётся
+            // только «×2,7» цветом жара с тёмной обводкой — Image служит контейнером.
             _riskBadge.color = Color.white;
-            _riskBadgeLabel = EnsureCaption(_riskBadge.transform, "Risk Badge Label", "×2 ОЧКИ", new Vector2(0.5f, 0.5f), new Vector2(0f, 1f),
-                new Vector2(288f, 90f), 54, Color.white, TextAnchor.MiddleCenter);
+            _riskBadge.enabled = false;
+            _riskBadgeLabel = EnsureCaption(_riskBadge.transform, "Risk Badge Label", "×2", new Vector2(0.5f, 0.5f), new Vector2(0f, 1f),
+                new Vector2(288f, 90f), 76, Color.white, TextAnchor.MiddleCenter);
+            var labelOutline = _riskBadgeLabel.GetComponent<Outline>();
+            if (labelOutline == null) labelOutline = _riskBadgeLabel.gameObject.AddComponent<Outline>();
+            labelOutline.effectColor = new Color(0.03f, 0.12f, 0.3f, 0.9f);
+            labelOutline.effectDistance = new Vector2(3f, -3f);
+            labelOutline.useGraphicAlpha = true;
             var labelRect = _riskBadgeLabel.rectTransform;
             labelRect.pivot = new Vector2(0.5f, 0.5f);
             labelRect.anchoredPosition = new Vector2(0f, 1f);
@@ -190,11 +224,72 @@ public class RideHud : MonoBehaviour
             PlaceImage(bar, new Vector2(0.5f, 0.5f), new Vector2(i == 0 ? -14f : 14f, 0f), new Vector2(12f, 50f), Color.white);
         }
         BuildPauseOverlay(transform);
+        BuildLoadingOverlay(transform);
 
         if (_scorePanel != null) _scorePanel.transform.SetAsFirstSibling();
         if (_speedPanel != null) _speedPanel.transform.SetAsFirstSibling();
         if (_pauseButton != null) _pauseButton.transform.SetAsLastSibling();
         if (_pauseOverlay != null) _pauseOverlay.transform.SetAsLastSibling();
+        if (_loadingOverlay != null) _loadingOverlay.transform.SetAsLastSibling();
+    }
+
+    // Непрозрачный экран поверх всего HUD: заголовок и полоска прогресса сборки горок.
+    // Перехватывает касания, чтобы во время загрузки не нажималась пауза.
+    void BuildLoadingOverlay(Transform root)
+    {
+        var child = root.Find("HUD Loading Overlay");
+        if (child == null)
+        {
+            var go = new GameObject("HUD Loading Overlay", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+            go.transform.SetParent(root, false);
+            child = go.transform;
+        }
+        _loadingOverlay = child.gameObject;
+        var backdrop = _loadingOverlay.GetComponent<Image>();
+        backdrop.color = new Color(0.02f, 0.07f, 0.15f, 1f);
+        backdrop.raycastTarget = true;
+        var full = (RectTransform)child;
+        full.anchorMin = Vector2.zero;
+        full.anchorMax = Vector2.one;
+        full.offsetMin = full.offsetMax = Vector2.zero;
+
+        _loadingTitle = EnsureCaption(child, "Loading Title", "СТРОИМ ГОРКИ", new Vector2(0.5f, 0.5f), new Vector2(0f, 70f), new Vector2(800f, 90f), 60,
+            Color.white, TextAnchor.MiddleCenter);
+        var track = EnsureImage(child, "Loading Bar Track", HudPillSprite);
+        track.type = Image.Type.Sliced;
+        track.pixelsPerUnitMultiplier = 2.24f;
+        PlaceImage(track, new Vector2(0.5f, 0.5f), new Vector2(0f, -30f), new Vector2(560f, 44f), new Color(1f, 1f, 1f, 0.18f));
+        _loadingBarFill = EnsureImage(child, "Loading Bar Fill", HudGaugeSprite);
+        PlaceImage(_loadingBarFill, new Vector2(0.5f, 0.5f), new Vector2(0f, -30f), new Vector2(540f, 28f), new Color(0.26f, 0.85f, 1f));
+        _loadingBarFill.type = Image.Type.Filled;
+        _loadingBarFill.fillMethod = Image.FillMethod.Horizontal;
+        _loadingBarFill.fillOrigin = (int)Image.OriginHorizontal.Left;
+        _loadingBarFill.fillAmount = 0f;
+
+        // Сцена грузится уже со сборкой в процессе — показываем экран с первого кадра.
+        _course = FindFirstObjectByType<WaterSlides.WaterSlideCourse>();
+        _loadingOverlay.SetActive(_course != null && _course.IsGenerating);
+    }
+
+    void UpdateLoadingOverlay()
+    {
+        if (_loadingOverlay == null)
+            return;
+        if (_course == null)
+            _course = FindFirstObjectByType<WaterSlides.WaterSlideCourse>();
+        bool show = _course != null && _course.IsGenerating;
+        if (_loadingOverlay.activeSelf != show)
+        {
+            _loadingOverlay.SetActive(show);
+            if (show && _loadingBarFill != null)
+                _loadingBarFill.fillAmount = 0f;
+        }
+        if (!show)
+            return;
+        if (_loadingBarFill != null)
+            _loadingBarFill.fillAmount = Mathf.MoveTowards(_loadingBarFill.fillAmount, _course.GenerationProgress, Time.unscaledDeltaTime * 3f);
+        if (_loadingTitle != null)
+            _loadingTitle.text = "СТРОИМ ГОРКИ" + new string('.', 1 + (int)(Time.unscaledTime * 2f) % 3);
     }
 
     Image EnsurePanel(Transform parent, string objectName, Vector2 anchor, Vector2 position, Vector2 size, Color tint)
@@ -641,8 +736,8 @@ public class RideHud : MonoBehaviour
         }
     }
 
-    // Огненная капсула плашки бонуса 3:1: от красного снизу к оранжево-жёлтому
-    // сверху, светлый ободок — как у кнопки паузы.
+    // Капсула плашки множителя 3:1 в оттенках серого (темнее снизу, светлый ободок):
+    // цвет даёт Image.color — от синего на ×1 к огненному на большом множителе.
     static Sprite _hudBadgeSprite;
     static Sprite HudBadgeSprite
     {
@@ -660,8 +755,9 @@ public class RideHud : MonoBehaviour
                 float cx = Mathf.Clamp(x, leftC, rightC);
                 float dx = x - cx, dy = y - cy;
                 float distance = Mathf.Sqrt(dx * dx + dy * dy);
-                Color fill = Color.Lerp(new Color(0.86f, 0.12f, 0.05f), new Color(1f, 0.62f, 0.1f), y / (h - 1f));
-                if (distance > radius - 5f) fill = new Color(1f, 0.9f, 0.55f);
+                float shade = Mathf.Lerp(0.6f, 0.92f, y / (h - 1f));
+                Color fill = new Color(shade, shade, shade);
+                if (distance > radius - 5f) fill = Color.Lerp(fill, Color.white, 0.75f);
                 fill.a = Mathf.Clamp01(radius - distance);
                 pixels[y * w + x] = fill;
             }
@@ -834,6 +930,7 @@ public class RideHud : MonoBehaviour
             _subscribed = true;
         }
         ApplySafeArea();
+        UpdateLoadingOverlay();
 
         // Esc на ПК и «Назад» на Android (приходит как Escape) — пауза/продолжить.
         var keyboard = UnityEngine.InputSystem.Keyboard.current;
@@ -866,14 +963,21 @@ public class RideHud : MonoBehaviour
         float multiplier = 1f;
         float speed = 0f;
         bool riskBonus = false;
+        bool riding = false;
         if (_player != null)
         {
-            bool riding = _player.IsOnSlide;
+            riding = _player.IsOnSlide;
             speed = riding ? _player.RideSpeed : (_player.Rigidbody != null ? _player.Rigidbody.linearVelocity.magnitude : 0f);
             if (riding)
             {
+                // Главный множитель — за саму скорость: плавно от ×1 до
+                // _speedMultiplierMax. Именно его число видно на плашке под
+                // спидометром, поэтому «быстрее едешь — быстрее капают очки».
+                if (_speedMultiplierMax > 1f)
+                    multiplier = Mathf.Lerp(1f, _speedMultiplierMax,
+                        Mathf.InverseLerp(_speedBonusFromSpeed, Mathf.Max(_speedBonusFullSpeed, _speedBonusFromSpeed + 0.1f), _player.RideSpeed));
                 if (_player.BoostActive)
-                    multiplier = _boostMultiplier;
+                    multiplier *= _boostMultiplier;
                 // Жёлтая и красная зоны шкалы: риск вознаграждается двойными
                 // очками. (Прежний ×2 «за скорость выше 19 м/с» убран 06.11.2026 —
                 // двойные очки теперь привязаны к зонам шкалы по просьбе пользователя.)
@@ -906,47 +1010,117 @@ public class RideHud : MonoBehaviour
         if (_paused)
             _displaySpeedVel = 0f;
         int kmh = Mathf.RoundToInt(_displaySpeed * 3.6f);
-        if (_speedText != null && (kmh != _shownSpeed || dangerStage != _shownDangerStage
-            || !Mathf.Approximately(multiplier, _shownMultiplier)))
+        if (_speedText != null && (kmh != _shownSpeed || dangerStage != _shownDangerStage))
         {
             _shownSpeed = kmh;
-            _shownMultiplier = multiplier;
             _shownDangerStage = dangerStage;
             _speedText.text = $"{kmh} <size=30>км/ч</size>";
             _speedText.color = dangerStage == 2 ? ZoneRed : dangerStage == 1 ? ZoneYellow : Color.white;
         }
+        UpdateSpeedShake(dangerStage == 2 && !_paused);
         UpdateSpeedGauge(danger, _player != null && _player.IsOnSlide);
-        UpdateRiskBadge(riskBonus);
+        UpdateMultiplierBadge(riding, multiplier, riskBonus || (riding && _player.BoostActive));
     }
 
-    // Плашка «×N ОЧКИ» под панелью очков, пульс звезды и золотые цифры счёта, пока
-    // идёт бонус красной зоны. Появляется «хлопком» (0.4 → 1 за ~0.15 с).
-    void UpdateRiskBadge(bool active)
+    // Красная цифра скорости трясётся (просьба 13.11.2026): дрожь по шуму Перлина
+    // со сдвигом, лёгким наклоном и пульсом размера; включается и гаснет плавно
+    // за ~0.1/0.2 с, чтобы на границе зоны не дёргалось. Точка покоя — позиция
+    // текста из раскладки HUD, запоминается, пока тряски нет.
+    void UpdateSpeedShake(bool red)
+    {
+        if (_speedText == null)
+            return;
+        var rt = _speedText.rectTransform;
+        if (!_speedTextBaseKnown || _redShake <= 0f)
+        {
+            _speedTextBasePos = rt.anchoredPosition;
+            _speedTextBaseKnown = true;
+        }
+
+        float dt = Time.unscaledDeltaTime;
+        _redShake = Mathf.MoveTowards(_redShake, red ? 1f : 0f, dt / (red ? 0.1f : 0.2f));
+        if (_redShake <= 0f || _redShakeAmplitude <= 0f)
+        {
+            rt.anchoredPosition = _speedTextBasePos;
+            rt.localRotation = Quaternion.identity;
+            rt.localScale = Vector3.one;
+            return;
+        }
+
+        float t = Time.unscaledTime * _redShakeFrequency;
+        float nx = Mathf.PerlinNoise(t, 0.37f) * 2f - 1f;
+        float ny = Mathf.PerlinNoise(0.81f, t) * 2f - 1f;
+        float nr = Mathf.PerlinNoise(t * 0.7f, 5.3f) * 2f - 1f;
+        float k = _redShake;
+        rt.anchoredPosition = _speedTextBasePos + new Vector2(nx, ny) * (_redShakeAmplitude * 1.6f * k);
+        rt.localRotation = Quaternion.Euler(0f, 0f, nr * _redShakeAngle * 1.6f * k);
+        float pulse = Mathf.Sin(Time.unscaledTime * 18f) * 0.5f + 0.5f;
+        rt.localScale = Vector3.one * (1f + 0.07f * pulse * k);
+    }
+
+    // Цвета множителя — зелёные (просьба 13.11.2026; было жёлтый → огненный):
+    // светло-салатовый на ×2 → насыщенный ярко-зелёный на полном жаре.
+    static readonly Color BadgeWarm = new(0.62f, 1f, 0.35f);
+    static readonly Color BadgeHot = new(0.1f, 0.95f, 0.25f);
+
+    // Плашка «×1,4 ОЧКИ» под спидометром: видна, пока тело на горке (в полёте
+    // очки не идут — плавно гаснет, держа последнее число). «Жар» 0..1 — доля
+    // множителя за скорость (бонус зоны/полосы — сразу 1): от него цвет, размер,
+    // пульс плашки и звезды, золото цифр счёта. Переход через целое вверх
+    // (×2, ×3…) — «хлопок».
+    void UpdateMultiplierBadge(bool riding, float multiplier, bool bonus)
     {
         if (_riskBadge == null)
             return;
-        float t = Time.unscaledTime;
-        if (active && !_riskBadge.gameObject.activeSelf)
+        float t = Time.unscaledTime, dt = Time.unscaledDeltaTime;
+        // «×1,x» не показываем (просьба пользователя 12.11.2026) — плашка
+        // появляется с ×2; гистерезис 0.05, чтобы на границе не мигала.
+        bool wasShown = _riskBadge.gameObject.activeSelf && _badgeAlpha > 0.5f;
+        bool show = riding && multiplier >= (wasShown ? 1.95f : 2f);
+        _badgeAlpha = Mathf.MoveTowards(_badgeAlpha, show ? 1f : 0f, dt / (show ? 0.12f : 0.35f));
+        bool visible = _badgeAlpha > 0.01f;
+        if (visible != _riskBadge.gameObject.activeSelf)
         {
-            _riskBadge.gameObject.SetActive(true);
-            _riskBadgeShownAt = t;
-            if (_riskBadgeLabel != null)
-                _riskBadgeLabel.text = "×" + _dangerMultiplier.ToString("0.#") + " ОЧКИ";
+            _riskBadge.gameObject.SetActive(visible);
+            if (visible)
+                _riskBadgeShownAt = t; // появление — «хлопком»
         }
-        else if (!active && _riskBadge.gameObject.activeSelf)
-            _riskBadge.gameObject.SetActive(false);
 
-        float pulse = active ? Mathf.Sin(t * 12f) * 0.5f + 0.5f : 0f;
-        if (active)
+        float heatTarget = 0f;
+        if (show)
         {
-            float pop = Mathf.Clamp01((t - _riskBadgeShownAt) / 0.15f);
-            float popScale = Mathf.Lerp(0.4f, 1f, 1f - (1f - pop) * (1f - pop));
-            _riskBadge.rectTransform.localScale = Vector3.one * (popScale * (1f + 0.08f * pulse));
+            _badgeMultiplier = Mathf.Max(multiplier, 2f);
+            heatTarget = bonus ? 1f : Mathf.Clamp01((multiplier - 1f) / Mathf.Max(_speedMultiplierMax - 1f, 0.01f));
+        }
+        _badgeHeat = Mathf.MoveTowards(_badgeHeat, heatTarget, dt / 0.25f);
+        float heat = _badgeHeat;
+        float pulse = (Mathf.Sin(t * 12f) * 0.5f + 0.5f) * heat * heat;
+
+        if (visible)
+        {
+            int tenths = Mathf.RoundToInt(_badgeMultiplier * 10f);
+            if (tenths != _shownBadgeTenths)
+            {
+                if (_shownBadgeTenths >= 0 && tenths / 10 > _shownBadgeTenths / 10)
+                    _riskBadgeShownAt = t;
+                _shownBadgeTenths = tenths;
+                if (_riskBadgeLabel != null)
+                    _riskBadgeLabel.text = $"×{tenths / 10},{tenths % 10}";
+            }
+            // Цвет цифр: салатовый на ×2 → ярко-зелёный на полном жаре (ниже ×2
+            // надпись скрыта).
+            Color tint = Color.Lerp(BadgeWarm, BadgeHot, heat);
+            tint.a = _badgeAlpha;
+            if (_riskBadgeLabel != null)
+                _riskBadgeLabel.color = tint;
+            float pop = Mathf.Clamp01((t - _riskBadgeShownAt) / 0.2f);
+            float popScale = 1f + 0.35f * (1f - pop) * (1f - pop);
+            _riskBadge.rectTransform.localScale = Vector3.one * (Mathf.Lerp(0.72f, 1f, heat) * popScale * (1f + 0.08f * pulse));
         }
         if (_starIcon != null)
             _starIcon.rectTransform.localScale = Vector3.one * (1f + 0.12f * pulse);
         if (_scoreText != null)
-            _scoreText.color = active ? Color.Lerp(new Color(1f, 0.86f, 0.3f), Color.white, pulse * 0.35f) : Color.white;
+            _scoreText.color = Color.Lerp(Color.white, new Color(1f, 0.86f, 0.3f), heat * (1f - 0.35f * pulse));
     }
 
     void OnApplicationPause(bool pause)

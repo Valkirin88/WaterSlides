@@ -98,14 +98,15 @@ Shader "WaterSlides/Night City Facade"
                     col = (lerp(float3(.047,.077,.134),float3(.116,.19,.25),hue) + tone*.035)
                         * (.79+.21*max(n.y,0.0));
                 } else if (kind == 2) {
-                    col = lerp(tone, float3(1,1,1), .18) * (1.05+i.style.a*.75);
+                    col = n.y > .5 ? float3(.10,.14,.19) : lerp(tone, float3(1,1,1), .18) * (1.05+i.style.a*.75);
                 } else if (kind == 3) {
                     col = lerp(float3(.035,.046,.085),float3(.077,.085,.125),hue);
                     float dashed = step(.47,frac(i.uv.y*.12));
                     float divider = 1-smoothstep(.006,.020+fwidth(i.uv.x),abs(i.uv.x-.5));
                     float edge = 1-smoothstep(.007,.024+fwidth(i.uv.x),abs(min(i.uv.x,1-i.uv.x)-.13));
                     float lamp = 1-smoothstep(.035,.15+fwidth(i.uv.y*.085),abs(frac(i.uv.y*.085)-.5));
-                    col += float3(.42,.31,.2)*divider*dashed+edge*(float3(.16,.3,.46)+lamp*float3(1.05,.62,.26));
+                    float glow = exp(-abs(min(i.uv.x,1-i.uv.x)-.13)*13);
+                    col += float3(1,.72,.22)*divider*dashed + edge*float3(1.6,1.05,.22)*(1+lamp*.5) + glow*float3(.30,.16,.025);
                 } else {
                     col = lerp(float3(1.0,1.22,1.45),float3(1.47,.63,.24),hue);
                 }

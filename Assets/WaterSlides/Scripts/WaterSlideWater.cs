@@ -187,9 +187,12 @@ namespace WaterSlides
             StartCoroutine(RefreshSuimonoWhenReady());
         }
 
+        // Вода уже собрана горкой (Rebuild/RebuildAsync) — второй раз в Start не строим.
+        bool _rebuiltOnce;
+
         void Start()
         {
-            if (!IsSlideWater || !Application.isPlaying)
+            if (!IsSlideWater || !Application.isPlaying || _rebuiltOnce)
                 return;
 
             Rebuild();
@@ -379,6 +382,7 @@ namespace WaterSlides
             List<Vector3> worldPoints,
             WaterSlideGenerator slide)
         {
+            _rebuiltOnce = true;
             AutoAssignPrefabs();
 
             if (!EnableWater)

@@ -35,6 +35,8 @@ Shader "WaterSlides/SlideWater"
         _RefractStrength ("Преломление дна (сдвиг экрана)", Range(0, 0.2)) = 0.035
         _RibbonWidth ("Ширина ленты, м", Float) = 2
         _EdgeFade ("Растворение краёв, м", Float) = 0.25
+        _GlowColor ("Свечение: цвет (ночной уровень)", Color) = (0.1, 0.85, 1, 1)
+        _Glow ("Свечение: сила (0 — днём выключено)", Range(0, 3)) = 0
     }
 
     SubShader
@@ -82,6 +84,8 @@ Shader "WaterSlides/SlideWater"
             float _FlowSpeed, _StreakAcross, _StreakAlong, _FoamAmount, _FoamSharpness;
             float _Glossiness, _BumpStrength, _WaveAcross, _WaveLength, _WaveHeight, _RefractStrength;
             float _RibbonWidth, _EdgeFade;
+            fixed4 _GlowColor;
+            float _Glow;
 
             struct v2f
             {
@@ -195,6 +199,17 @@ Shader "WaterSlides/SlideWater"
                 float3 foamCol = _FoamColor.rgb * (0.75 + 0.25 * saturate(dot(N, L))) * lc;
                 float3 col = lerp(water, foamCol, saturate(foam))
                              + spec * lc + fres * 0.12 * lc;
+
+                // Свечение (ночной уровень): вода светится сама, не завися от
+                // тусклого ночного света. Ярче в центре ленты и на гребнях струй,
+                // пена светится почти белым — поток читается в темноте.
+                if (_Glow > 0.001)
+                {
+                    float streak = saturate((n - 0.35) * 2.0);
+                    float3 glow = _GlowColor.rgb * (0.45 + 0.35 * (1.0 - k) + 0.5 * streak + 0.25 * (w0 - 0.5));
+                    glow += lerp(_GlowColor.rgb, 1.0, 0.6) * saturate(foam) * 0.9;
+                    col = lerp(col, col * 0.6, saturate(_Glow * 0.5)) + glow * _Glow;
+                }
 
                 float edge = saturate(min(i.uv.x, _RibbonWidth - i.uv.x) / max(_EdgeFade, 0.01));
                 fixed4 result = fixed4(col, edge);

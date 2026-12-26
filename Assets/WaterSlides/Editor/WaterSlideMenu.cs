@@ -36,6 +36,9 @@ namespace WaterSlides.Editor
             if (GUILayout.Button("Clear Course"))
                 course.ClearCourse();
 
+            if (GUILayout.Button("Reset Course Progress (новое зерно, старт с 1-й горки)"))
+                course.ResetCourseProgress();
+
             if (changed && course.LiveUpdate && !Application.isPlaying)
             {
                 // Defer the rebuild: destroying/creating GameObjects during OnInspectorGUI is unsafe.
@@ -94,6 +97,20 @@ namespace WaterSlides.Editor
             go.AddComponent<WaterSlideDemoSetup>();
 
             Selection.activeGameObject = go;
+        }
+    }
+
+    public static class WaterSlideCourseProgressMenu
+    {
+        // Сброс постоянной трассы (зерно + стартовая горка в PlayerPrefs) уровня открытой сцены.
+        [MenuItem("Water Slides/Reset Course Progress")]
+        public static void ResetCourseProgress()
+        {
+            var courses = Object.FindObjectsByType<WaterSlideCourse>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            foreach (var course in courses)
+                course.ResetCourseProgress();
+            if (courses.Length == 0)
+                Debug.LogWarning("Reset Course Progress: в открытой сцене нет WaterSlideCourse.");
         }
     }
 }

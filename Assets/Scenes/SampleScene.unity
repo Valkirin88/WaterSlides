@@ -88896,9 +88896,9 @@ MonoBehaviour:
   _fullSpeed: 14
   _contactGrace: 0.35
   _fadeSpeed: 8
-  _length: 2.6
-  _width: 1.1
-  _sideAngle: 75
+  _length: 2.4
+  _width: 1.4
+  _sideAngle: 64
   _rise: 0.3
   _lift: 0.2
   _alongOffset: 0.6

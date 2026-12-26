@@ -37,11 +37,23 @@ namespace WaterSlides
         internal bool PreservesSceneLayout => _preserveSceneLayout;
 
         [Header("Endless")]
-        [Tooltip("Бесконечная трасса: в Play-режиме новые горки достраиваются впереди игрока, а далеко отставшие удаляются. Slide Count задаёт только стартовый набор в сцене.")]
+        [Tooltip("Бесконечная трасса: в Play-режиме новые горки достраиваются впереди игрока, а далеко отставшие удаляются. Slide Count — стартовый набор; впереди горки игрока держится Slide Count − 1 горок.")]
         public bool Endless = true;
 
-        [Tooltip("Сколько горок всегда держать ВПЕРЕДИ той, по которой едет игрок.")]
-        [Min(1)] public int SlidesAhead = 3;
+        [Tooltip("Трасса строится при запуске игры (под экраном загрузки), горки, сохранённые в сцене, удаляются. Строится Slide Count горок; дальше впереди горки игрока всегда держится Slide Count − 1: с 1-й на 2-ю — достраивается 6-я, перелёт с 1-й на 3-ю — сразу две. Выключено — играется трасса, сохранённая в сцене.")]
+        public bool NewCourseEachGame = true;
+
+        [Tooltip("Постоянная трасса с прогрессом: при первом запуске зерно трассы выбирается случайно и сохраняется (PlayerPrefs, для каждого уровня своё) — горки те же во всех играх. Приземлился на горку дальше прежней — она становится стартом: рестарт и следующие запуски начинаются с неё. Выключено — новая случайная трасса в каждой игре. Сброс — кнопка в инспекторе трассы или меню Water Slides/Reset Course Progress.")]
+        public bool KeepCourseProgress = true;
+
+        [Tooltip("Сколько миллисекунд за кадр можно тратить на сборку горки, которая достраивается на ходу. Больше — горка готова быстрее, но кадр тяжелее (фриз). Сборка одной горки в редакторе — около 150 мс работы.")]
+        [Min(1f)] public float StreamBuildBudgetMs = 4f;
+
+        [Tooltip("То же на экране загрузки новой трассы: там подтормаживание не видно, поэтому бюджет больше и загрузка короче.")]
+        [Min(1f)] public float LoadingBuildBudgetMs = 30f;
+
+        // Сколько горок держать ВПЕРЕДИ горки игрока: стартовый набор минус та, на которой он.
+        int SlidesAhead => Mathf.Max(SlideCount - 1, 1);
 
         [Tooltip("Сколько горок оставлять ПОЗАДИ игрока (остальные удаляются). Респавн после падения — на самую раннюю из оставшихся.")]
         [Min(1)] public int SlidesBehind = 1;
@@ -295,6 +307,31 @@ namespace WaterSlides
         int _firstSlideIndex;
         PlayerView _player;
         float _nextStreamCheck;
+        bool _freshCourseStarted;
+        bool _streamAppending;
+        // Растёт при каждой очистке трассы: недостроенная горка старой трассы
+        // по нему понимает, что её надо выбросить.
+        int _courseEpoch;
+
+        // Состояние продолжения ПЕРЕД сборкой горки (откуда она начинается) — по
+        // глобальному номеру. Нужно, чтобы сохранить старт с этой горки: из него и
+        // зерна она и все следующие строятся заново точно такими же.
+        struct SlideStartState
+        {
+            public Vector3 CursorPos;
+            public Vector3 EntryDir;
+            public float CatchLength;
+        }
+        readonly Dictionary<int, SlideStartState> _startStates = new();
+        // Глобальный номер горки, с которой начинается игра (самая дальняя, на которую
+        // игрок приземлился); -1 — прогресс не ведётся.
+        int _checkpointIndex = -1;
+
+        // Идёт сборка новой трассы (экран загрузки в RideHud, спавн в EntryPoint ждёт).
+        public bool IsGenerating { get; private set; }
+        // Доля собранных горок стартового набора, 0..1 — полоска на экране загрузки.
+        public float GenerationProgress { get; private set; } = 1f;
+        bool BuildsFreshOnPlay => Application.isPlaying && Endless && NewCourseEachGame;
 
         public IReadOnlyList<WaterSlideGenerator> Slides => _slides;
 
@@ -390,7 +427,7 @@ namespace WaterSlides
             if (_slides.Count > 0)
                 return;
 
-            if (!Application.isPlaying)
+            if (!Application.isPlaying || IsGenerating)
                 return;
 
             if (TryAdoptSceneSlides())
@@ -403,7 +440,7 @@ namespace WaterSlides
 
         void Update()
         {
-            if (!Application.isPlaying || !Endless || _slides.Count == 0)
+            if (!Application.isPlaying || !Endless || IsGenerating || _slides.Count == 0)
                 return;
 
             if (Time.time < _nextStreamCheck)
@@ -419,10 +456,15 @@ namespace WaterSlides
             if (playerIndex < 0)
                 return;
 
+            UpdateCheckpoint(playerIndex);
+
             // По одной горке за проверку: сборка меша + коллайдера + воды — заметная
             // работа, размазываем её по кадрам.
             if (_slides.Count - 1 - playerIndex < SlidesAhead)
-                AppendNextSlide();
+            {
+                if (!_streamAppending)
+                    StartCoroutine(StreamAppendRoutine());
+            }
             else if (playerIndex > SlidesBehind)
                 RemoveOldestSlide();
         }
@@ -468,6 +510,7 @@ namespace WaterSlides
 
             var slide = _slides[0];
             _slides.RemoveAt(0);
+            _startStates.Remove(_firstSlideIndex);
             _firstSlideIndex++;
             if (slide != null)
                 Destroy(slide.gameObject);
@@ -485,6 +528,15 @@ namespace WaterSlides
 
         void Awake()
         {
+            if (BuildsFreshOnPlay)
+            {
+                // Сразу помечаем сборку: EntryPoint и прочие не должны успеть усыновить
+                // старые горки сцены или собрать курс синхронно.
+                IsGenerating = true;
+                GenerationProgress = 0f;
+                return;
+            }
+
             if (Application.isPlaying && _slides.Count == 0)
                 TryAdoptSceneSlides();
         }
@@ -493,6 +545,16 @@ namespace WaterSlides
         {
             var preset = GetWaterPreset();
             preset.AutoAssignPrefabs();
+
+            if (BuildsFreshOnPlay)
+            {
+                if (!_freshCourseStarted)
+                {
+                    _freshCourseStarted = true;
+                    StartCoroutine(BuildFreshCourseRoutine());
+                }
+                return;
+            }
 
             if (_slides.Count == 0)
             {
@@ -513,6 +575,173 @@ namespace WaterSlides
 
             if (Application.isPlaying)
                 BeginPlayModeWater();
+        }
+
+        // Новая игра — новая трасса (вызывает EntryPoint при рестарте).
+        public void StartNewCourse()
+        {
+            if (!BuildsFreshOnPlay || IsGenerating)
+                return;
+            // Стартовая горка ещё стоит (обычно — игрок упал с неё или со следующей):
+            // убираем только горки до неё, без перестройки и экрана загрузки.
+            if (KeepCourseProgress && TryTrimToCheckpoint())
+                return;
+            IsGenerating = true;
+            GenerationProgress = 0f;
+            StartCoroutine(BuildFreshCourseRoutine());
+        }
+
+        // Стартовый набор строится по горке, работа режется по кадрам
+        // (LoadingBuildBudgetMs): экран загрузки остаётся живым, полоска растёт.
+        IEnumerator BuildFreshCourseRoutine()
+        {
+            IsGenerating = true;
+            GenerationProgress = 0f;
+            yield return null; // дать экрану загрузки нарисоваться
+
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            ClearSlidesKeepModule();
+            var waterPreset = GetWaterPreset();
+            waterPreset.AutoAssignPrefabs();
+            WaterSlideWater.EnsureModuleInScene(transform, waterPreset.SuimonoModulePrefab);
+
+            if (KeepCourseProgress && TryLoadProgress(out int savedSeed, out int savedIndex, out var savedState))
+            {
+                _baseSeed = savedSeed;
+                _nextSlideIndex = savedIndex;
+                _firstSlideIndex = savedIndex;
+                _cursorPos = savedState.CursorPos;
+                _pendingEntryDir = savedState.EntryDir;
+                _pendingCatchLength = savedState.CatchLength;
+                _checkpointIndex = savedIndex;
+            }
+            else
+            {
+                unchecked
+                {
+                    _baseSeed = RandomSeed ^ Environment.TickCount ^ UnityEngine.Random.Range(int.MinValue, int.MaxValue);
+                }
+                _nextSlideIndex = 0;
+                _firstSlideIndex = 0;
+                _cursorPos = transform.position + Vector3.up * 25f;
+                _pendingEntryDir = Vector3.zero;
+                _pendingCatchLength = 0f;
+                _checkpointIndex = -1;
+                if (KeepCourseProgress)
+                {
+                    _checkpointIndex = 0;
+                    SaveProgress(0, new SlideStartState { CursorPos = _cursorPos, EntryDir = _pendingEntryDir, CatchLength = _pendingCatchLength });
+                }
+            }
+
+            int total = Mathf.Max(SlideCount, 1);
+            for (int i = 0; i < total; i++)
+            {
+                // Под экраном загрузки кадр может быть длиннее — собираем быстрее.
+                yield return AppendNextSlideRoutine(async: true, LoadingBuildBudgetMs);
+                GenerationProgress = (i + 1f) / total;
+            }
+
+            Physics.SyncTransforms();
+            WaterSlideWater.RefreshAllInScene();
+            Debug.Log($"WaterSlideCourse: трасса (зерно {_baseSeed}) с горки {_firstSlideIndex + 1}, {total} горок за {timer.ElapsedMilliseconds} мс.");
+            IsGenerating = false;
+            BeginPlayModeWater();
+        }
+
+        // Удаляет только горки: модуль воды Suimono тоже живёт под курсом, а Destroy в
+        // Play отложен до конца кадра — общий ClearCourse снёс бы модуль, который
+        // EnsureModuleInScene в этом же кадре счёл бы существующим.
+        void ClearSlidesKeepModule()
+        {
+            foreach (var slide in GetComponentsInChildren<WaterSlideGenerator>(true))
+            {
+                if (slide == null)
+                    continue;
+                slide.gameObject.SetActive(false); // коллайдеры пропадают сразу, не в конце кадра
+                Destroy(slide.gameObject);
+            }
+
+            _slides.Clear();
+            _startStates.Clear();
+            _firstSlideIndex = 0;
+            _courseEpoch++;
+            _streamAppending = false;
+            SlidesVersion++;
+        }
+
+        // ---- Постоянная трасса: зерно и стартовая горка в PlayerPrefs ----
+
+        string ProgressKey => "WaterSlides.Course." + gameObject.scene.name + ".";
+
+        // Игрок приземлился на горку дальше стартовой — она становится стартом.
+        void UpdateCheckpoint(int playerIndex)
+        {
+            if (!KeepCourseProgress || _checkpointIndex < 0 || !_player.IsOnSlide)
+                return;
+            if (playerIndex < 0 || playerIndex >= _slides.Count || _player.CurrentSlide != _slides[playerIndex])
+                return;
+            int global = _firstSlideIndex + playerIndex;
+            if (global <= _checkpointIndex || !_startStates.TryGetValue(global, out var state))
+                return;
+            _checkpointIndex = global;
+            SaveProgress(global, state);
+            Debug.Log($"WaterSlideCourse: старт теперь с горки {global + 1}.");
+        }
+
+        void SaveProgress(int index, SlideStartState state)
+        {
+            string k = ProgressKey;
+            PlayerPrefs.SetInt(k + "Seed", _baseSeed);
+            PlayerPrefs.SetInt(k + "Index", index);
+            PlayerPrefs.SetFloat(k + "CX", state.CursorPos.x);
+            PlayerPrefs.SetFloat(k + "CY", state.CursorPos.y);
+            PlayerPrefs.SetFloat(k + "CZ", state.CursorPos.z);
+            PlayerPrefs.SetFloat(k + "EX", state.EntryDir.x);
+            PlayerPrefs.SetFloat(k + "EY", state.EntryDir.y);
+            PlayerPrefs.SetFloat(k + "EZ", state.EntryDir.z);
+            PlayerPrefs.SetFloat(k + "Catch", state.CatchLength);
+            PlayerPrefs.Save();
+        }
+
+        bool TryLoadProgress(out int seed, out int index, out SlideStartState state)
+        {
+            string k = ProgressKey;
+            seed = PlayerPrefs.GetInt(k + "Seed", 0);
+            index = PlayerPrefs.GetInt(k + "Index", -1);
+            state = new SlideStartState
+            {
+                CursorPos = new Vector3(PlayerPrefs.GetFloat(k + "CX"), PlayerPrefs.GetFloat(k + "CY"), PlayerPrefs.GetFloat(k + "CZ")),
+                EntryDir = new Vector3(PlayerPrefs.GetFloat(k + "EX"), PlayerPrefs.GetFloat(k + "EY"), PlayerPrefs.GetFloat(k + "EZ")),
+                CatchLength = PlayerPrefs.GetFloat(k + "Catch")
+            };
+            return index >= 0 && PlayerPrefs.HasKey(k + "Seed");
+        }
+
+        // Сбросить постоянную трассу этого уровня: следующий запуск выберет новое зерно
+        // и начнёт с 1-й горки.
+        [ContextMenu("Reset Course Progress")]
+        public void ResetCourseProgress()
+        {
+            string k = ProgressKey;
+            foreach (var name in new[] { "Seed", "Index", "CX", "CY", "CZ", "EX", "EY", "EZ", "Catch" })
+                PlayerPrefs.DeleteKey(k + name);
+            PlayerPrefs.Save();
+            _checkpointIndex = -1;
+            Debug.Log($"WaterSlideCourse: прогресс трассы уровня «{gameObject.scene.name}» сброшен.");
+        }
+
+        // Рестарт без перестройки: стартовая горка ещё загружена — удаляем горки до неё.
+        bool TryTrimToCheckpoint()
+        {
+            if (_checkpointIndex < 0)
+                return false;
+            int local = _checkpointIndex - _firstSlideIndex;
+            if (local < 0 || local >= _slides.Count || _slides[local] == null)
+                return false;
+            for (int n = 0; n < local; n++)
+                RemoveOldestSlide();
+            return true;
         }
 
         void BeginPlayModeWater()
@@ -627,8 +856,32 @@ namespace WaterSlides
         // Строит ОДНУ следующую горку по состоянию продолжения и обновляет его.
         void AppendNextSlide()
         {
+            var steps = AppendNextSlideRoutine(async: false);
+            while (steps.MoveNext()) { }
+        }
+
+        // Достройка на ходу: следующая горка собирается пошагово, не дольше
+        // StreamBuildBudgetMs за кадр (RebuildAsync). Одна за раз; Update ждёт, пока
+        // она не встанет на место.
+        IEnumerator StreamAppendRoutine()
+        {
+            int epoch = _courseEpoch;
+            _streamAppending = true;
+            yield return AppendNextSlideRoutine(async: true, StreamBuildBudgetMs);
+            if (epoch == _courseEpoch)
+                _streamAppending = false;
+        }
+
+        // Строит ОДНУ следующую горку. async — сборка режется по кадрам, горка
+        // включается и попадает в набор только собранной целиком (до того её нет ни для
+        // игрока, ни для прогнозов). Пересборка трассы посреди этого (рестарт) меняет
+        // _courseEpoch — недостроенная горка старой трассы выбрасывается.
+        IEnumerator AppendNextSlideRoutine(bool async, float budgetMs = 4f)
+        {
+            int epoch = _courseEpoch;
             int i = _nextSlideIndex++;
             var slideRng = new System.Random(SlideSeed(_baseSeed, i));
+            var startState = new SlideStartState { CursorPos = _cursorPos, EntryDir = _pendingEntryDir, CatchLength = _pendingCatchLength };
             Vector3 cursorPos = _cursorPos;
             Vector3 pendingEntryDir = _pendingEntryDir;
             float pendingCatchLength = _pendingCatchLength;
@@ -649,6 +902,9 @@ namespace WaterSlides
                     : pendingEntryDir;
 
                 var slideGo = new GameObject(BuildSlideName(i, enclosure, openShape));
+                // Выключена до конца сборки: AddComponent не запускает лишнюю сборку
+                // горки по точкам по умолчанию (OnEnable), а недостроенная не видна.
+                slideGo.SetActive(false);
                 slideGo.transform.SetParent(transform, false);
                 // Identity transform: the path is built in world space, so the mesh must NOT be
                 // transformed again by the GameObject (that would double-transform / scatter it).
@@ -760,9 +1016,21 @@ namespace WaterSlides
                 var water = slideGo.AddComponent<WaterSlideWater>();
                 ApplyWaterSettings(water, !hasNextJump);
 
-                slide.SetControlPointsLocal(generatedPath.Points);
+                slide.SetControlPointsLocal(generatedPath.Points, rebuild: !async);
+                if (async)
+                {
+                    yield return slide.RebuildAsync(budgetMs);
+                    if (epoch != _courseEpoch || slide == null)
+                    {
+                        if (slideGo != null)
+                            Destroy(slideGo);
+                        yield break;
+                    }
+                }
+                slideGo.SetActive(true);
 
                 _slides.Add(slide);
+                _startStates[i] = startState;
                 SlidesVersion++;
 
                 if (hasNextJump)
@@ -827,7 +1095,6 @@ namespace WaterSlides
         public void ApplyReferenceLook()
         {
             Endless = true;
-            SlidesAhead = 3;
             SlidesBehind = 1;
 
             SlideLength = new FloatRange { Min = 90f, Max = 130f };

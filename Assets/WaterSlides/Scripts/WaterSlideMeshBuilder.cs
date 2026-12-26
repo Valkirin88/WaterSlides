@@ -1,3 +1,5 @@
+using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -27,6 +29,57 @@ namespace WaterSlides
             public Vector3 Position;
             public Vector3 Forward;
             public Vector3 Up;
+        }
+
+        // Геометрия меша без объекта Mesh: считается отдельно и пошагово
+        // (ComputeSlideGeometrySteps), Mesh из неё собирается потом (ToMesh) — так
+        // достройка горки на ходу не держит кадр (замер 19.11.2026: труба 100–300 мс).
+        //
+        // Буферы берутся из пула (Rent/Release) и переиспользуются с набранной ёмкостью:
+        // заново создаваемые и удваивающиеся списки давали 50–80 МБ мусора на горку, и
+        // сборка мусора (куча редактора ~0.9 ГБ) останавливала главный поток на
+        // 200–500 мс (замер 19.11.2026).
+        public sealed class MeshData
+        {
+            public readonly List<Vector3> Vertices = new();
+            public readonly List<Vector3> Normals = new();
+            public readonly List<Vector2> Uvs = new();
+            public readonly List<int> Triangles = new();
+
+            static readonly System.Collections.Concurrent.ConcurrentBag<MeshData> s_pool = new();
+
+            public static MeshData Rent() => s_pool.TryTake(out var data) ? data : new MeshData();
+
+            // Вернуть в пул после ToMesh: содержимое уже скопировано в Mesh.
+            public void Release()
+            {
+                Vertices.Clear();
+                Normals.Clear();
+                Uvs.Clear();
+                Triangles.Clear();
+                if (s_pool.Count < 4)
+                    s_pool.Add(this);
+            }
+
+            public void Reserve(int vertexCount, int indexCount)
+            {
+                if (Vertices.Capacity < vertexCount) Vertices.Capacity = vertexCount;
+                if (Normals.Capacity < vertexCount) Normals.Capacity = vertexCount;
+                if (Uvs.Capacity < vertexCount) Uvs.Capacity = vertexCount;
+                if (Triangles.Capacity < indexCount) Triangles.Capacity = indexCount;
+            }
+
+            public Mesh ToMesh(string name)
+            {
+                var mesh = new Mesh { name = name };
+                mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                mesh.SetVertices(Vertices);
+                mesh.SetNormals(Normals);
+                mesh.SetUVs(0, Uvs);
+                mesh.SetTriangles(Triangles, 0);
+                mesh.RecalculateBounds();
+                return mesh;
+            }
         }
 
         public static List<RideFrame> BuildRideFrames(IReadOnlyList<Vector3> controlPoints, Settings settings)
@@ -192,49 +245,67 @@ namespace WaterSlides
         }
 
         // Visual mesh: inner + outer shell + wall thickness caps (double-sided).
-        public static Mesh BuildTube(IReadOnlyList<Vector3> controlPoints, Settings settings)
+        public static Mesh BuildTube(IReadOnlyList<Vector3> controlPoints, Settings settings) =>
+            ToMeshAndRelease(ComputeTube(controlPoints, settings), "WaterSlide");
+
+        static Mesh ToMeshAndRelease(MeshData data, string name)
+        {
+            if (data == null)
+                return null;
+            var mesh = data.ToMesh(name);
+            data.Release();
+            return mesh;
+        }
+
+        // Потокобезопасно (без обращений к объектам Unity).
+        public static MeshData ComputeTube(IReadOnlyList<Vector3> controlPoints, Settings settings)
         {
             var path = BuildProcessedPath(controlPoints, settings);
             if (path.Count < 2)
                 return null;
 
-            var vertices = new List<Vector3>();
-            var normals = new List<Vector3>();
-            var uvs = new List<Vector2>();
-            var triangles = new List<int>();
-
-            AppendTubeSegment(path, settings, vertices, normals, uvs, triangles);
-
-            if (vertices.Count == 0)
+            var data = MeshData.Rent();
+            // Оболочка: 2 вершины на точку кольца; индексы — 2 двусторонних квада
+            // (по 12) на ячейку; плюс запас на торцы стенок.
+            int ringPoints = path.Count * Mathf.Max(settings.RingSegments, 1);
+            data.Reserve(ringPoints * 2 + path.Count * 8 + 64, ringPoints * 24 + path.Count * 48 + 256);
+            Drain(AppendTubeSegmentSteps(path, BuildFrames(path, settings), settings,
+                data.Vertices, data.Normals, data.Uvs, data.Triangles, null));
+            if (data.Vertices.Count == 0)
+            {
+                data.Release();
                 return null;
-
-            var mesh = new Mesh { name = "WaterSlide" };
-            mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-            mesh.SetVertices(vertices);
-            mesh.SetNormals(normals);
-            mesh.SetUVs(0, uvs);
-            mesh.SetTriangles(triangles, 0);
-            mesh.RecalculateBounds();
-            return mesh;
+            }
+            return data;
         }
 
-        static void AppendTubeSegment(
+        static void Drain(IEnumerator steps)
+        {
+            while (steps.MoveNext()) { }
+        }
+
+        static bool Over(Func<bool> overBudget) => overBudget != null && overBudget();
+
+        // Шаги сборки трубы: при исчерпанном бюджете кадра (overBudget) отдаёт кадр
+        // после очередного кольца; без бюджета (null) выполняется целиком.
+        static IEnumerator AppendTubeSegmentSteps(
             List<Vector3> segmentPath,
+            List<Frame> frames,
             Settings settings,
             List<Vector3> vertices,
             List<Vector3> normals,
             List<Vector2> uvs,
-            List<int> triangles)
+            List<int> triangles,
+            Func<bool> overBudget)
         {
             if (segmentPath.Count < 2)
-                return;
+                yield break;
 
             int vertexBase = vertices.Count;
             int ringVerts = settings.RingSegments;
             int rings = segmentPath.Count;
             bool isOpen = settings.Enclosure == SlideEnclosure.Open;
             int segmentCount = isOpen ? ringVerts - 1 : ringVerts;
-            var frames = BuildFrames(segmentPath, settings);
 
             // UV.y — длина дуги в МЕТРАХ (не 0..1): так полосы раскраски имеют
             // одинаковую длину на любой горке, а текстура не растягивается по длине.
@@ -264,6 +335,8 @@ namespace WaterSlides
                     normals.Add(ToWorldNormal(frame, innerN));
                     uvs.Add(new Vector2(t, v));
                 }
+                if (Over(overBudget))
+                    yield return null;
             }
 
             for (int ring = 0; ring < rings - 1; ring++)
@@ -283,6 +356,8 @@ namespace WaterSlides
                     int i3 = o3 + 1;
                     AddDoubleSidedQuad(triangles, i0, i2, i3, i1);
                 }
+                if (Over(overBudget))
+                    yield return null;
             }
 
             AddWallThicknessCaps(vertices, normals, uvs, triangles, vertexBase, rings, ringVerts, isOpen, ringDistance);
@@ -482,22 +557,36 @@ namespace WaterSlides
             }
         }
 
-        public static Mesh BuildRideSurface(IReadOnlyList<Vector3> controlPoints, Settings settings)
+        public static Mesh BuildRideSurface(IReadOnlyList<Vector3> controlPoints, Settings settings) =>
+            ToMeshAndRelease(ComputeRideSurface(controlPoints, settings), "WaterSlideRideSurface");
+
+        // Потокобезопасно (без обращений к объектам Unity).
+        public static MeshData ComputeRideSurface(IReadOnlyList<Vector3> controlPoints, Settings settings)
         {
             var path = BuildProcessedPath(controlPoints, settings);
             if (path.Count < 2)
                 return null;
 
+            var data = MeshData.Rent();
+            Drain(RideSurfaceSteps(path, BuildFrames(path, settings), settings, data, null));
+            return data;
+        }
+
+        static void ReserveRide(MeshData data, int pathCount, Settings settings) =>
+            data.Reserve(pathCount * Mathf.Max(settings.RingSegments, 1), pathCount * Mathf.Max(settings.RingSegments, 1) * 6);
+
+        static IEnumerator RideSurfaceSteps(List<Vector3> path, List<Frame> frames, Settings settings, MeshData data, Func<bool> overBudget)
+        {
+            ReserveRide(data, path.Count, settings);
             int ringVerts = settings.RingSegments;
             bool isOpen = settings.Enclosure == SlideEnclosure.Open;
             int segmentCount = isOpen ? ringVerts - 1 : ringVerts;
 
-            var vertices = new List<Vector3>();
-            var normals = new List<Vector3>();
-            var uvs = new List<Vector2>();
-            var triangles = new List<int>();
+            var vertices = data.Vertices;
+            var normals = data.Normals;
+            var uvs = data.Uvs;
+            var triangles = data.Triangles;
 
-            var frames = BuildFrames(path, settings);
             int rings = path.Count;
 
             for (int ring = 0; ring < rings; ring++)
@@ -519,6 +608,8 @@ namespace WaterSlides
                     normals.Add(-ToWorldNormal(frame, n2));
                     uvs.Add(new Vector2(t, v));
                 }
+                if (Over(overBudget))
+                    yield return null;
             }
 
             for (int ring = 0; ring < rings - 1; ring++)
@@ -533,16 +624,61 @@ namespace WaterSlides
 
                     AddQuad(triangles, i0, i2, i3, i1);
                 }
+                if (Over(overBudget))
+                    yield return null;
             }
 
-            var mesh = new Mesh { name = "WaterSlideRideSurface" };
-            mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-            mesh.SetVertices(vertices);
-            mesh.SetNormals(normals);
-            mesh.SetUVs(0, uvs);
-            mesh.SetTriangles(triangles, 0);
-            mesh.RecalculateBounds();
-            return mesh;
+            yield break;
+        }
+
+        // Геометрия горки целиком (труба, поверхность езды, кадры пути) пошагово —
+        // для достройки трассы на ходу: путь и кадры считаются ОДИН раз (обычная
+        // сборка считает их трижды), а работа режется по кадрам бюджетом overBudget.
+        // Фоновый поток не помог (19.11.2026): в редакторе главный кадр всё равно ждал
+        // плотный расчёт в соседнем потоке, фриз оставался ~ длиной расчёта.
+        public sealed class SlideGeometry
+        {
+            public MeshData Tube;
+            public MeshData Ride;
+            public List<RideFrame> Frames;
+        }
+
+        public static IEnumerator ComputeSlideGeometrySteps(IReadOnlyList<Vector3> controlPoints, Settings settings,
+            SlideGeometry result, Func<bool> overBudget)
+        {
+            var path = BuildProcessedPath(controlPoints, settings);
+            if (path.Count < 2)
+                yield break;
+            if (Over(overBudget))
+                yield return null;
+
+            var frames = BuildFrames(path, settings);
+            result.Frames = new List<RideFrame>(frames.Count);
+            foreach (var f in frames)
+                result.Frames.Add(new RideFrame { Position = f.Position, Forward = f.Forward, Up = f.Up });
+            if (Over(overBudget))
+                yield return null;
+
+            var tube = MeshData.Rent();
+            int ringPoints = path.Count * Mathf.Max(settings.RingSegments, 1);
+            tube.Reserve(ringPoints * 2 + path.Count * 8 + 64, ringPoints * 24 + path.Count * 48 + 256);
+            var steps = AppendTubeSegmentSteps(path, frames, settings, tube.Vertices, tube.Normals, tube.Uvs, tube.Triangles, overBudget);
+            while (steps.MoveNext())
+                yield return null;
+            if (tube.Vertices.Count == 0)
+            {
+                tube.Release();
+                yield break;
+            }
+            result.Tube = tube;
+            if (Over(overBudget))
+                yield return null;
+
+            var ride = MeshData.Rent();
+            steps = RideSurfaceSteps(path, frames, settings, ride, overBudget);
+            while (steps.MoveNext())
+                yield return null;
+            result.Ride = ride;
         }
 
         static void SampleCrossSection(Settings settings, float t, bool outer, out Vector2 point, out Vector2 normal)

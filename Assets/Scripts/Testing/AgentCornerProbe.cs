@@ -38,6 +38,19 @@ public class AgentCornerProbe : MonoBehaviour
     StreamWriter _csv;
     StreamWriter _events;
     float _t;
+    float _airTime, _airJumpCheckAt = -1f, _airJumpHipsY;
+    bool _airJumpDone, _jumpPending, _jumpSent;
+    Transform _hips;
+    float HipsY()
+    {
+        if (_hips == null && _view != null)
+        {
+            var anim = _view.GetComponentInChildren<Animator>();
+            if (anim != null && anim.isHuman)
+                _hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+        }
+        return _hips != null ? _hips.position.y : 0f;
+    }
     Vector3 _prevVel;
     Vector3 _prevPos;
     bool _prevValid;
@@ -279,7 +292,39 @@ public class AgentCornerProbe : MonoBehaviour
         // режимах газа нет (у живого игрока его тоже нет), в воздухе — доворот к
         // следующей горке, как в "aim".
         bool hold = SteerMode == "hold";
-        bool lean = SteerMode == "lean";
+        bool lean = SteerMode == "lean" || SteerMode == "airjump";
+        // "airjump" — как lean, плюс один прыжок в воздухе через 0.5 с полёта;
+        // в события пишется vy до прыжка и через 0.3 с (капсула и таз куклы).
+        // Прыжок держится, пока шаг физики его не заберёт (как защёлка InputController):
+        // нажатие на один кадр Update терялось, если в этот кадр не было FixedUpdate.
+        if (_jumpPending && _jumpSent && !((InputController.State)_inputCurrentProp.GetValue(_inputController)).JumpPressed)
+            _jumpPending = false;
+        bool jumpNow = false;
+        if (SteerMode == "airjump")
+        {
+            if (_view.IsOnSlide)
+            {
+                _airTime = 0f;
+                _airJumpDone = false;
+            }
+            else
+            {
+                _airTime += Time.deltaTime;
+                if (!_airJumpDone && _airTime > 0.5f)
+                {
+                    _jumpPending = true;
+                    _airJumpDone = true;
+                    _airJumpCheckAt = _t + 0.3f;
+                    _airJumpHipsY = HipsY();
+                    _events?.WriteLine($"t={_t:F3} AIRJUMP vy_before={(_rb != null ? _rb.linearVelocity.y : 0f):F2} hipsY={_airJumpHipsY:F2}");
+                }
+            }
+            if (_airJumpCheckAt > 0f && _t >= _airJumpCheckAt)
+            {
+                _events?.WriteLine($"t={_t:F3} AIRJUMP_AFTER vy={(_rb != null ? _rb.linearVelocity.y : 0f):F2} hipsDy={HipsY() - _airJumpHipsY:F2}");
+                _airJumpCheckAt = -1f;
+            }
+        }
         float leanTarget = 0f;
         if (lean && _view.IsOnSlide && _fCurvature != null)
         {
@@ -292,11 +337,12 @@ public class AgentCornerProbe : MonoBehaviour
         {
             TurnAxis = SteerMode == "brake" ? 0f : (slider ? sliderTarget : CurrentTurnAxis()),
             ThrottleAxis = braking ? -1f : (hold || lean ? 0f : (fullGas || speed < 15f ? 1f : 0f)),
-            JumpPressed = false,
+            JumpPressed = _jumpPending,
             LateralTarget = fingerTarget,
             HasLateralTarget = finger
         };
         _inputCurrentProp.SetValue(_inputController, state);
+        _jumpSent = _jumpPending;
     }
 
     // Камера двигается в LateUpdate — здесь же меряем её высоту над плоскостью
@@ -381,7 +427,7 @@ public class AgentCornerProbe : MonoBehaviour
             if (_prevValid)
             {
                 // Ожидаемое изменение скорости за шаг — гравитация; всё сверх — «пинок».
-                Vector3 gStep = Physics.gravity * _view.GravityMultiplier * Time.fixedDeltaTime;
+                Vector3 gStep = (riding ? Physics.gravity * _view.GravityMultiplier : _view.FlightAcceleration(_prevVel)) * Time.fixedDeltaTime;
                 dv = (vel - _prevVel - gStep).magnitude;
                 // Ожидаемое смещение — интеграция скорости; всё сверх — телепорт позиции.
                 posSnap = (pos - _prevPos - _prevVel * Time.fixedDeltaTime).magnitude;

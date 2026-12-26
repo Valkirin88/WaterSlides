@@ -13,6 +13,7 @@ Shader "WaterSlides/SprayWing"
         _Tiling ("Тайлинг шума (вдоль, поперёк)", Vector) = (1.2, 2.5, 0, 0)
         _Contrast ("Контраст пены", Float) = 2.2
         _Shade ("Глубина теней по нормали (0 — плоско)", Range(0, 1)) = 0.45
+        _Mist ("Дымка: мягкая водяная пыль между клочьями пены (0 — только рваная пена)", Range(0, 1)) = 0.45
         _Strength ("Сила (ставит скрипт)", Float) = 1
         _BreakStart ("Где вдоль крыла пена начинает рваться на островки (ставит скрипт)", Range(0, 1)) = 0.55
         _WingStrength ("Сила левого (x) и правого (y) крыла (ставит скрипт)", Vector) = (1, 1, 0, 0)
@@ -36,7 +37,7 @@ Shader "WaterSlides/SprayWing"
 
             sampler2D _NoiseTex;
             float4 _Color;
-            float _Scroll, _Contrast, _Shade, _Strength, _BreakStart;
+            float _Scroll, _Contrast, _Shade, _Strength, _BreakStart, _Mist;
             float4 _Tiling;
             float4 _WingStrength;
 
@@ -89,10 +90,23 @@ Shader "WaterSlides/SprayWing"
                 float foam = smoothstep(0.2 + 0.5 * brk, 0.65 + 0.3 * brk, n);
 
                 // Полотно постепенно прозрачнее к концу по всей длине (не только в зоне распада).
-                float along = (1.0 - 0.85 * pow(i.uv.x, 1.5)) * smoothstep(0.0, 0.08, i.uv.x);
-                float across = 1.0 - pow(abs(i.uv.y * 2.0 - 1.0), 2.5);
-                float solid = saturate(1.0 - i.uv.x / max(_BreakStart, 0.05)) * 0.7; // сплошная подложка у корня, тает к началу распада
-                float a = saturate(foam + solid) * along * across * _Color.a * _Strength * wingStrength;
+                // К концу — до нуля: с остатком 0.15 и дымкой конец полотна читался ровной дугой («веер из перьев», 13.11.2026).
+                float along = pow(1.0 - i.uv.x, 1.3) * smoothstep(0.0, 0.05, i.uv.x);
+                // Поперёк крыла (рилс DcuPEBfgEan, 13.11.2026): плотная белая полоса идёт
+                // вдоль ноги — у ВНУТРЕННЕГО края полотна, а наружу к стенке пена
+                // расходится мягкой дымкой. inner: 0 — наружный край, 1 — у ноги
+                // (у левого крыла uv.y растёт наружу, у правого — к ноге).
+                float inner = lerp(1.0 - i.uv.y, i.uv.y, i.layerWing.y);
+                float across = smoothstep(0.0, 0.65, inner) * (1.0 - smoothstep(0.8, 1.0, inner));
+                float core = exp(-pow((inner - 0.7) / 0.2, 2.0));
+                float solid = saturate(1.0 - i.uv.x / max(_BreakStart, 0.05)) * (0.3 + 0.6 * core); // плотная полоса у корня, тает к началу распада
+                // Дымка: слабоконтрастный шум без порога — водяная пыль между клочьями пены.
+                float mist = _Mist * (0.35 + 0.65 * n) * (1.0 - brk);
+                // Края рвёт шум: где маска формы слабая, остаются только пики шума — контур
+                // полотна клочковатый, без ровной дуги («прозрачный купол», 13.11.2026).
+                float shape = along * across;
+                float ragged = saturate(shape * 2.4 - (1.0 - n) * 0.9);
+                float a = saturate(max(foam, mist) + solid) * shape * ragged * _Color.a * _Strength * wingStrength;
 
                 // Псевдоосвещение: нормаль к камере, свет солнца сверху-сбоку,
                 // светлая кромка на просвет (Fresnel). Нижний слой чуть темнее.
@@ -102,7 +116,7 @@ Shader "WaterSlides/SprayWing"
                 float3 L = normalize(_WorldSpaceLightPos0.xyz);
                 float lit = saturate(dot(N, L)) * 0.6 + saturate(N.y) * 0.4;
                 float rim = pow(1.0 - saturate(dot(N, V)), 2.0);
-                float shade = lerp(1.0, 0.55 + 0.45 * lit, _Shade) * (1.0 - 0.12 * (1.0 - layer)) + rim * 0.25;
+                float shade = lerp(1.0, 0.55 + 0.45 * lit, _Shade) * (1.0 - 0.12 * (1.0 - layer)) + rim * 0.08;
                 float3 col = _Color.rgb * shade;
                 return fixed4(col, a);
             }

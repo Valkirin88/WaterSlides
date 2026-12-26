@@ -1,0 +1,22 @@
+g=19,6 jump=9,0 slides=5
+#0->1 Slide_1_Open_Rounded exitPitch=15,4° gap=8,4m drop=7,8m half=1,20 glass=False
+   no-jump: UCCCCCSSSSSOOOO
+   jump   : CCCSSSSSOOOOOOO
+   no-jump (rule): UUUUUUUUUSSSOOO
+   jump + assist : CCCCCCCCSSCCCCC
+#1->2 Slide_2_Open_Rounded exitPitch=-12,6° gap=8,6m drop=7,8m half=1,21 glass=False
+   no-jump: UUUCCCCCCCCCCCC
+   jump   : UCCCCCCCCCCSSSS
+   no-jump (rule): UUUUUUUUUUUUUUU
+   jump + assist : CCCCCCCCCCCCCCC
+#2->3 Slide_3_Open_Rounded exitPitch=-50,2° gap=11,2m drop=10,0m half=1,18 glass=True
+   no-jump: UUUUUUUUUUUUUUU
+   jump   : UUUUUUUUUUUUUUU
+   no-jump (rule): UUUUUUUUUUUUUUU
+   jump + assist : CCCSSSSSSSSSSSS
+#3->4 Slide_4_Open_Rounded exitPitch=-12,6° gap=8,5m drop=7,8m half=1,11 glass=False
+   no-jump: UUUSSSSSSSSSSSO
+   jump   : USSSSSSSOOOOOOO
+   no-jump (rule): UUUUUUUUUUUUSSO
+   jump + assist : CSSSSSSSSSSSSSS
+legend: per speed 6,8..34 m/s: C caught on floor, S caught only with strafe (lateral miss < 4 m), U under (passes below the slide / short), O over (never comes down onto it in reach)

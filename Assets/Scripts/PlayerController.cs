@@ -143,7 +143,7 @@ public class PlayerController
 
         if (input.JumpPressed && !_airJumpUsed)
         {
-            rb.AddForce(Vector3.up * Settings.AirJumpForce, ForceMode.VelocityChange);
+            _playerView.ApplyAirJump(Settings.AirJumpForce);
             _playerView.SuppressGuidance();
             _playerView.NotifyAirJump();
             _airJumpUsed = true;

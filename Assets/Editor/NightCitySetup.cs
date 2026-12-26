@@ -12,14 +12,28 @@ public static class NightCitySetup
 {
     const string ScenePath = "Assets/Scenes/NightCity.unity";
     const string ArtPath = "Assets/WaterSlides/Environment/NightCityArt.asset";
-    const string PanoramaPath = "Assets/WaterSlides/Environment/NightCityPanorama.png";
+    const string OverheadPath = "Assets/WaterSlides/Environment/NightCityOverhead.png";
     const string CityName = "Night City | Glass District";
 
     [MenuItem("Water Slides/Open Night City")]
     static void Open()
     {
         if (!EditorApplication.isPlaying && EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
-            EditorSceneManager.OpenScene(ScenePath);
+        {
+            if (EditorSceneManager.GetActiveScene().path != ScenePath)
+                EditorSceneManager.OpenScene(ScenePath);
+
+            var course = UnityEngine.Object.FindFirstObjectByType<WaterSlideCourse>();
+            if (course != null && course.TryGetFirstSlideSpawn(out var start, out var forward))
+            {
+                var heading = Vector3.ProjectOnPlane(forward, Vector3.up);
+                var rotation = Quaternion.LookRotation(heading.normalized + Vector3.down * 1.3f);
+                var view = EditorWindow.GetWindow<SceneView>();
+                view.orthographic = false;
+                view.LookAtDirect(start + heading.normalized * 4f, rotation, 17f);
+                view.Focus();
+            }
+        }
     }
 
     // Лагуна (стартовая сцена). Мост агента сохраняет открытые сцены после пункта
@@ -44,18 +58,26 @@ public static class NightCitySetup
         if (sky == null || sky.shader.name != "WaterSlides/Night City Sky")
             throw new InvalidOperationException("The night scene needs its Night City Sky material.");
         if (!SetPanorama(sky))
-            throw new InvalidOperationException("Missing night city panorama: " + PanoramaPath);
+            throw new InvalidOperationException($"Night City requires {OverheadPath}.");
 
+        var district = scene.GetRootGameObjects().FirstOrDefault(root => root.name == CityName);
+        if (district != null)
+        {
+            Undo.RecordObject(district, "Apply Night City Panorama");
+            district.SetActive(false);
+        }
         EditorUtility.SetDirty(sky);
         AssetDatabase.SaveAssets();
+        EditorSceneManager.MarkSceneDirty(scene);
+        EditorSceneManager.SaveScene(scene);
     }
 
     static bool SetPanorama(Material sky)
     {
-        var panorama = AssetDatabase.LoadAssetAtPath<Texture2D>(PanoramaPath);
-        if (panorama == null)
+        var overhead = AssetDatabase.LoadAssetAtPath<Texture2D>(OverheadPath);
+        if (overhead == null)
             return false;
-        sky.SetTexture("_CityPanorama", panorama);
+        sky.SetTexture("_CityOverhead", overhead);
         sky.SetFloat("_PanoramaWeight", 1f);
         return true;
     }
@@ -98,7 +120,8 @@ public static class NightCitySetup
 
         var facade = NewMaterial("WaterSlides/Night City Facade", "City glass");
         var sky = NewMaterial("WaterSlides/Night City Sky", "Night sky");
-        SetPanorama(sky);
+        bool hasPanorama = false;
+        sky.SetFloat("_PanoramaWeight", 0f);
         if (AssetDatabase.LoadMainAssetAtPath(ArtPath) != null)
             AssetDatabase.DeleteAsset(ArtPath);
         AssetDatabase.CreateAsset(facade, ArtPath);
@@ -123,13 +146,17 @@ public static class NightCitySetup
             renderer.lightProbeUsage = LightProbeUsage.Off;
             renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
         }
+        city.SetActive(!hasPanorama);
+        city.AddComponent<NightCityFollow>().Target = UnityEngine.Object.FindFirstObjectByType<PlayerView>().transform;
+        foreach (var camera in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None))
+            camera.farClipPlane = Mathf.Max(camera.farClipPlane, 3500f);
 
         RenderSettings.skybox = sky;
         RenderSettings.fog = true;
         RenderSettings.fogMode = FogMode.Linear;
         RenderSettings.fogColor = new Color(.061f, .087f, .163f);
-        RenderSettings.fogStartDistance = 80f;
-        RenderSettings.fogEndDistance = 585f;
+        RenderSettings.fogStartDistance = 650f;
+        RenderSettings.fogEndDistance = 2500f;
         RenderSettings.ambientMode = AmbientMode.Trilight;
         RenderSettings.ambientSkyColor = new Color(.43f, .52f, .69f);
         RenderSettings.ambientEquatorColor = new Color(.36f, .43f, .59f);
@@ -228,16 +255,9 @@ public static class NightCitySetup
                 for (int z = zMin; z <= zMax; z++)
                 {
                     Vector2 p = start + new Vector2(x*step,z*step);
-                    var block = Block(p);
-                    block.Road(Point(p, street-.15f), step, step, false, Style(1, .17f));
-                    block.Road(Point(p+new Vector2(step*.5f,0), street), 7f, step, false, Style(3, .25f));
-                    block.Road(Point(p+new Vector2(0,step*.5f), street+.025f), 7f, step, true, Style(3, .32f));
+                    // Retain the former car placement draw so existing seeds give the same towers.
                     if ((x + 2*z) % 4 == 0)
-                    {
-                        Vector2 car = p + new Vector2(step*.5f+1.5f, Range(-14f,14f));
-                        block.Box(Point(car,street+.22f), 1.55f, 3.7f, .65f, 0f, Style(1,.8f));
-                        block.Box(Point(car+new Vector2(0,1.81f),street+.4f), 1.4f, .22f, .23f, 0f, Style(4,.05f));
-                    }
+                        rng.NextDouble();
                     float d = route.Min(q => (XZ(q)-p).sqrMagnitude);
                     if (d > 420f*420f)
                         continue;
@@ -300,7 +320,8 @@ public static class NightCitySetup
                 b.Tower(Point(p,top-tier),w*waist,d*waist,tier,angle+.5f,cut,1f,hue,edge);
             }
             float roof = waist*taper;
-            b.Box(Point(p,top-.25f),w*roof*.91f,d*roof*.91f,.40f,angle,Style(2,hue,edge));
+            b.Box(Point(p,top-.25f),w*roof*.91f,d*roof*.91f,.40f,angle,Style(1,.5f));
+            b.RoofDetails(Point(p,top+.2f),w*roof*.9f,d*roof*.9f,angle);
             b.Box(Point(p,top+.15f),w*roof*.55f,d*roof*.54f,2.2f,angle,Style(1,hue));
             if (h > 80f && style > .56f)
             {
@@ -322,6 +343,7 @@ public static class NightCitySetup
             float top = y0+body;
             b.Prism(Point(p,top-.3f), r*taper*1.02f, r*taper*1.02f, .9f, angle, 16, 1f, Style(2,hue,Edge(hero)));
             b.Prism(Point(p,top+.6f), r*taper*.6f, r*taper*.6f, 3f, angle, 16, .8f, Style(1,hue));
+            b.RoofDetails(Point(p,top+3.6f),r*taper*.32f,r*taper*.32f,angle);
             return true;
         }
 
@@ -341,6 +363,7 @@ public static class NightCitySetup
                 scale *= Range(.68f,.8f);
             }
             b.Box(Point(p,y), w*scale, d*scale, 2.5f, angle, Style(1,hue));
+            b.RoofDetails(Point(p,y+2.5f),w*scale,d*scale,angle);
             return true;
         }
 
@@ -358,6 +381,7 @@ public static class NightCitySetup
                 b.Tower(Point(p,y0+k*sh), side*taper, side*taper, sh, angle+twist*k, .14f, 1f, hue, edge);
             }
             b.Box(Point(p,y0+body), side*.7f, side*.7f, 1.2f, angle+twist*segments, Style(2,hue,edge));
+            b.RoofDetails(Point(p,y0+body+1.2f),side*.7f,side*.7f,angle+twist*segments);
             return true;
         }
 
@@ -407,13 +431,6 @@ public static class NightCitySetup
             uv.Add(Vector2.zero); uv.Add(new Vector2(u,0)); uv.Add(new Vector2(u,v)); uv.Add(new Vector2(0,v));
             triangles.Add(i); triangles.Add(i+1); triangles.Add(i+2);
             triangles.Add(i); triangles.Add(i+2); triangles.Add(i+3);
-        }
-
-        public void Road(Vector3 p, float width, float length, bool turn, Color style)
-        {
-            var q = Quaternion.Euler(0f,turn?90f:0f,0f);
-            Vector3 u = q*Vector3.right*width*.5f, v = q*Vector3.back*length*.5f;
-            Quad(p-u-v,p+u-v,p+u+v,p-u+v,1f,length,style);
         }
 
         public void Box(Vector3 p,float w,float d,float h,float angle,Color style) =>
@@ -469,6 +486,23 @@ public static class NightCitySetup
                 tint.b = u/64f;
                 Quad(p+bb,p+a,top+a*taper,top+bb*taper,u,v,tint);
                 Quad(top+bb*taper,top+a*taper,top,top,1f,1f,glass?Style(1,style.r):style);
+            }
+        }
+
+        public void RoofDetails(Vector3 p, float w, float d, float angle)
+        {
+            var q = Quaternion.Euler(0,angle,0);
+            for (int side=-1;side<=1;side+=2)
+            {
+                Box(p+q*new Vector3(side*w*.48f,0,0),.4f,d,.9f,angle,Style(1,.7f));
+                Box(p+q*new Vector3(0,0,side*d*.48f),w,.4f,.9f,angle,Style(1,.7f));
+            }
+            for (int i=0;i<2;i++)
+            {
+                var unit=p+q*new Vector3(w*.32f,0,(i-.5f)*d*.55f);
+                Box(unit,w*.18f,d*.22f,1.5f,angle,Style(1,.95f));
+                for(int slat=0;slat<4;slat++)
+                    Box(unit+q*new Vector3((slat-1.5f)*w*.035f,1.51f,0),w*.018f,d*.18f,.06f,angle,Style(1,.05f));
             }
         }
 

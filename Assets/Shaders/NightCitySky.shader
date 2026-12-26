@@ -2,8 +2,10 @@ Shader "WaterSlides/Night City Sky"
 {
     Properties
     {
-        _CityPanorama ("City panorama", 2D) = "black" {}
-        _PanoramaWeight ("Panorama blend", Range(0,1)) = 0
+        _CityOverhead ("City map", 2D) = "black" {}
+        _DistantCity ("Distant skyline", 2D) = "black" {}
+        _DistantWeight ("Distant skyline visibility", Range(0,1)) = 0
+        _PanoramaWeight ("City visibility", Range(0,1)) = 0
     }
     SubShader
     {
@@ -16,7 +18,8 @@ Shader "WaterSlides/Night City Sky"
             #pragma fragment frag
             #pragma target 3.0
             #include "UnityCG.cginc"
-            sampler2D _CityPanorama;
+            sampler2D _CityOverhead;
+            float _DistantWeight;
             float _PanoramaWeight;
             struct v2f { float4 pos:SV_POSITION; float3 ray:TEXCOORD0; };
             v2f vert(appdata_base v) {
@@ -29,6 +32,11 @@ Shader "WaterSlides/Night City Sky"
                 p = frac(p*float2(.1031,.1379));
                 p += dot(p,p.yx+19.19);
                 return frac((p.x+p.y)*p.x);
+            }
+            float2 cityUV(float3 direction)
+            {
+                // Ray intersection with a horizontal plane preserves straight roads.
+                return .5 + .15 * direction.xz / max(-direction.y, .015);
             }
             fixed4 frag(v2f i):SV_Target {
                 float3 d = normalize(i.ray);
@@ -48,26 +56,12 @@ Shader "WaterSlides/Night City Sky"
                 float phase = length(d-normalize(moonDir+float3(.013,.006,-.004)));
                 float disk = (1-smoothstep(.023,.025,m))*smoothstep(.022,.024,phase);
                 col += exp(-m*21)*float3(.085,.13,.26)+disk*float3(.74,.86,1.0);
-                if (_PanoramaWeight > 0)
-                {
-                    float longitude = atan2(d.x,d.z)/(2*UNITY_PI)+.5;
-                    float latitude = asin(clamp(d.y,-1,1))/UNITY_PI+.5;
-                    float2 uv = float2(longitude,latitude);
-                    float2 dx = ddx(uv);
-                    float2 dy = ddy(uv);
-                    dx.x -= round(dx.x);
-                    dy.x -= round(dy.x);
-                    float3 panorama = tex2Dgrad(_CityPanorama,uv,dx,dy).rgb;
-                    // Feather the join in the painted texture without blurring the skyline elsewhere.
-                    float join = 1-smoothstep(0,.04,min(longitude,1-longitude));
-                    if (join > 0)
-                    {
-                        float3 opposite = tex2Dgrad(_CityPanorama,float2(1-longitude,latitude),dx,dy).rgb;
-                        panorama = lerp(panorama,opposite,join*.5);
-                    }
-                    float poles = smoothstep(.90,.997,abs(d.y));
-                    col = lerp(col,panorama,_PanoramaWeight*(1-poles));
-                }
+                float2 uv = cityUV(d);
+                float2 edge = abs(uv - .5);
+                float coverage = (1 - smoothstep(.39,.5,max(edge.x,edge.y))) * step(.015,-d.y);
+                float3 city = tex2D(_CityOverhead,uv).rgb;
+                float weight = saturate(_PanoramaWeight + _DistantWeight);
+                col = lerp(col,city * lerp(1.55,1,_PanoramaWeight),weight * coverage);
                 return fixed4(col,1);
             }
             ENDCG

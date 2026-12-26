@@ -174,3 +174,10 @@ Backups/
 AgentBridge/editor-start.log
 AgentBridge/focus_result.txt
 AgentBridge/panorama-tiles/*.png
+
+# Бэкапы сцен, логи редактора, промежуточные тайлы, локальные настройки инструментов
+*.bak_*
+AgentBridge/*.log
+AgentBridge/city-detail-tiles/
+/cmd.json
+/.codex/

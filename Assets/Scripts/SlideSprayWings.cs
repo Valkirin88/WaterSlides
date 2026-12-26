@@ -1,13 +1,17 @@
 using UnityEngine;
 using WaterSlides;
 
-// Крылья пены от тела на горке (референс — POV-рилсы с прозрачных горок: от
-// бёдер в обе стороны по поверхности расходятся низкие белые полотна пены,
-// едущие вместе с райдером). Частицами такое не собрать: нужна сплошная
+// Боковые брызги от ног на горке (референс — POV-рилсы с прозрачных горок, с
+// 13.11.2026 — рилс DcuPEBfgEan: от КАЖДОЙ ступни с наружной стороны назад-вбок
+// до стенки расходится низкий туманный «ус» пены, едущий вместе с райдером;
+// между ног пены нет — только струи воды). Частицами такое не собрать: нужна сплошная
 // поверхность. Здесь это два полотна-меша, перестраиваемые каждый кадр от точки
 // касания горки (PlayerView.SlideContactPoint) по скорости тела; пену рисует
 // шейдер WaterSlides/SprayWing скользящей маской шума. Объект SprayWings —
 // дочерний к игроку, создаётся пресетом Water Slides/Apply Splash Preset.
+// Порядок 20: после разворота таза (PlayerView.ApplyHipsPose) и рэгдола (10) —
+// кости ступней читаются уже в итоговой позе кадра.
+[DefaultExecutionOrder(20)]
 [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
 public class SlideSprayWings : MonoBehaviour
 {
@@ -23,21 +27,31 @@ public class SlideSprayWings : MonoBehaviour
 
     [Header("Форма")]
     [Tooltip("Длина крыла на полной скорости, м.")]
-    [SerializeField] float _length = 3.2f;
+    [SerializeField] float _length = 2.4f;
     [Tooltip("Ширина крыла у конца, м (у корня уже).")]
-    [SerializeField] float _width = 1.5f;
+    [SerializeField] float _width = 1.4f;
     [Tooltip("Угол крыла: 0 — строго вбок от тела, 90 — строго назад, градусы.")]
-    [SerializeField, Range(0f, 90f)] float _sideAngle = 75f;
+    [SerializeField, Range(0f, 90f)] float _sideAngle = 64f;
     [Tooltip("Подъём середины крыла над поверхностью, м (полотно приподнимается и опадает к концу).")]
-    [SerializeField] float _rise = 0.4f;
+    [SerializeField] float _rise = 0.3f;
     [Tooltip("Подъём корня крыла над точкой касания по нормали, м — чуть выше поверхности воды.")]
     [SerializeField] float _lift = 0.2f;
     [Tooltip("Сдвиг корня вдоль движения от центра тела, м: плюс — к ногам (тело лежит ногами вперёд), минус — к голове. Пена начинается в районе ног.")]
     [SerializeField] float _alongOffset = 0.6f;
+    [Tooltip("Корни крыльев — на ступнях: каждое крыло начинается у своей ступни (кости LeftFoot/RightFoot аниматора), с наружной стороны. Выключено или костей нет — корни ставятся по «Сдвигу корня» и «Полурасстоянию между ступнями».")]
+    [SerializeField] bool _useFootBones = true;
+    [Tooltip("Полурасстояние между корнями левого и правого крыла поперёк движения, м (когда кости ступней не используются; оно же — нижний предел для костей).")]
+    [SerializeField] float _footSpread = 0.2f;
     [Tooltip("Разбиение полотна вдоль крыла.")]
     [SerializeField, Range(2, 32)] int _segments = 12;
     [Tooltip("Разбиение полотна поперёк крыла.")]
     [SerializeField, Range(1, 8)] int _acrossSegments = 4;
+
+    [Header("Брызги у ступней")]
+    [Tooltip("Мелкие брызги из-под каждой ступни на полной скорости, частиц/с (летят наружу-вверх и едут с телом). 0 — выключить. Рисуются теми же системами частиц WingTip0/1.")]
+    [SerializeField] float _footRate = 500f;
+    [Tooltip("Скорость брызг из-под ступни наружу, м/с (вверх — около половины).")]
+    [SerializeField] float _footSpraySpeed = 3.5f;
 
     [Header("Капли на концах")]
     [Tooltip("Системы частиц у кончиков крыльев (по одной на крыло, дочерние объекты WingTip0/1 — создаёт пресет Apply Splash Preset). Полотно к концу рассыпается на мелкие капли.")]
@@ -64,6 +78,12 @@ public class SlideSprayWings : MonoBehaviour
     float _contactTimer;
     float _strength;
     readonly float[] _tipAccum = new float[2]; // дробный остаток эмиссии по крыльям
+    readonly float[] _footAccum = new float[2];
+    readonly Transform[] _feet = new Transform[2];
+    // Сглаженное положение корня каждого крыла относительно точки касания:
+    // x — вдоль движения, y — поперёк (вправо плюс), м.
+    readonly Vector2[] _rootLocal = new Vector2[2];
+    bool _rootsReady;
     // Сила каждого крыла (0..1): гаснет, когда эта сторона тела выходит из воды
     // (тело на стенке жёлоба) — пена бывает только от воды (просьба 27.10.2026).
     readonly float[] _wingWater = { 1f, 1f };
@@ -80,6 +100,12 @@ public class SlideSprayWings : MonoBehaviour
         _block = new MaterialPropertyBlock();
         BuildTopology();
         _renderer.enabled = false;
+        var animator = GetComponentInParent<Animator>();
+        if (animator != null && animator.isHuman)
+        {
+            _feet[0] = animator.GetBoneTransform(HumanBodyBones.LeftFoot);
+            _feet[1] = animator.GetBoneTransform(HumanBodyBones.RightFoot);
+        }
 
         if (_view == null || _body == null)
             Debug.LogWarning("SlideSprayWings: PlayerView/Rigidbody не найдены среди родителей — крылья пены выключены.", this);
@@ -184,6 +210,67 @@ public class SlideSprayWings : MonoBehaviour
         }
     }
 
+    // Мелкие брызги из-под ступни: рождаются у корня крыла, летят наружу-вверх
+    // почти со скоростью тела (висят рядом со ступнёй), живут недолго.
+    void EmitFootSpray(int wing, Vector3 origin, Vector3 outward, Vector3 forward, Vector3 up, Vector3 bodyVelocity)
+    {
+        if (_footRate <= 0f || _tipParticles == null || wing >= _tipParticles.Length || _tipParticles[wing] == null)
+            return;
+
+        _footAccum[wing] += _footRate * _strength * _wingWater[wing] * Time.deltaTime;
+        int count = Mathf.Min(Mathf.FloorToInt(_footAccum[wing]), 80);
+        if (count <= 0)
+            return;
+        _footAccum[wing] -= count;
+
+        var ps = _tipParticles[wing];
+        var emit = new ParticleSystem.EmitParams { applyShapeToPosition = false };
+        for (int i = 0; i < count; i++)
+        {
+            float r = Random.value;
+            emit.position = origin + outward * (r * 0.45f) + forward * Random.Range(-0.1f, 0.15f) + up * Random.Range(0f, 0.06f);
+            emit.velocity = bodyVelocity * Random.Range(0.85f, 0.97f)
+                + outward * (_footSpraySpeed * Random.Range(0.4f, 1f))
+                + up * (_footSpraySpeed * Random.Range(0.2f, 0.65f))
+                + Random.insideUnitSphere * 0.8f;
+            emit.startSize = Random.Range(0.02f, 0.055f);
+            emit.startColor = new Color(0.95f, 0.98f, 1f, Random.Range(0.35f, 0.55f));
+            emit.startLifetime = Random.Range(0.18f, 0.38f);
+            ps.Emit(emit, 1);
+        }
+    }
+
+    // Где начинаются крылья относительно точки касания (вдоль, поперёк): по костям
+    // ступней, если они есть и стоят правдоподобно (впереди тела, по разные стороны),
+    // иначе — по полям. Сглажено: анимация и руль не дёргают корень.
+    void ResolveRoots(Vector3 contact, Vector3 forward, Vector3 right)
+    {
+        var a = new Vector2(_alongOffset, -_footSpread);
+        var b = new Vector2(_alongOffset, _footSpread);
+        if (_useFootBones && _feet[0] != null && _feet[1] != null)
+        {
+            Vector3 d0 = _feet[0].position - contact, d1 = _feet[1].position - contact;
+            var f0 = new Vector2(Vector3.Dot(d0, forward), Vector3.Dot(d0, right));
+            var f1 = new Vector2(Vector3.Dot(d1, forward), Vector3.Dot(d1, right));
+            if (f0.y > f1.y)
+                (f0, f1) = (f1, f0); // f0 — левая по ходу, f1 — правая
+            bool plausible = f0.x > 0.15f && f1.x > 0.15f && f0.x < 1.8f && f1.x < 1.8f && Mathf.Abs(f0.y) < 0.9f && Mathf.Abs(f1.y) < 0.9f;
+            if (plausible)
+            {
+                float mid = (f0.y + f1.y) * 0.5f;
+                float half = Mathf.Max((f1.y - f0.y) * 0.5f, _footSpread);
+                // Кость ступни — лодыжка; пена начинается у носка, на 0.2 м дальше.
+                a = new Vector2(f0.x + 0.2f, mid - half);
+                b = new Vector2(f1.x + 0.2f, mid + half);
+            }
+        }
+
+        float k = _rootsReady ? 1f - Mathf.Exp(-14f * Time.deltaTime) : 1f;
+        _rootLocal[0] = Vector2.Lerp(_rootLocal[0], a, k);
+        _rootLocal[1] = Vector2.Lerp(_rootLocal[1], b, k);
+        _rootsReady = true;
+    }
+
     void LateUpdate()
     {
         if (_view == null || _body == null)
@@ -220,7 +307,8 @@ public class SlideSprayWings : MonoBehaviour
         forward.Normalize();
         Vector3 right = Vector3.Cross(up, forward).normalized;
         Vector3 back = -forward;
-        Vector3 origin = _view.SlideContactPoint + forward * _alongOffset + up * _lift;
+        Vector3 contact = _view.SlideContactPoint;
+        ResolveRoots(contact, forward, right);
 
         float length = _length * Mathf.Lerp(0.45f, 1f, _strength);
         float rise = _rise * Mathf.Lerp(0.5f, 1f, _strength);
@@ -251,7 +339,12 @@ public class SlideSprayWings : MonoBehaviour
             float side = w == 0 ? -1f : 1f;
             Vector3 outward = (right * (side * cosA) + back * sinA).normalized;
             Vector3 spread = Vector3.Cross(up, outward).normalized;
+            // Корень — у своей ступни, чуть сдвинут наружу: внутренний край полотна
+            // идёт вдоль голени, а не по ноге.
+            Vector3 origin = contact + forward * _rootLocal[w].x + right * _rootLocal[w].y + up * _lift
+                + right * (side * _width * 0.05f);
             EmitTipDrops(w, origin, outward, spread, up, length, rise, velocity);
+            EmitFootSpray(w, origin, outward, forward, up, velocity);
             for (int layer = 0; layer < Layers; layer++)
             {
                 int b = (w * Layers + layer) * cols * rows;

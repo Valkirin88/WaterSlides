@@ -46,6 +46,10 @@ public class PlayerView : MonoBehaviour
     [SerializeField] float _mass = 10f;
     [Tooltip("Множитель гравитации игрока — «вес». На горке задаёт разгон на спусках/торможение на подъёмах и прижим в поворотах; в полёте укорачивает дуги. Требуемая скорость прыжков автоматически пересчитывается с учётом множителя (SetCourse).")]
     [SerializeField] float _gravityMultiplier = 1.5f;
+    [Tooltip("Скорость падения (вертикальная, вниз), м/с, с которой в полёте начинает тормозить «сопротивление воздуха». Ниже неё полёт чисто баллистический — обычные прыжки между горками не меняются.")]
+    [SerializeField, Min(0f)] float _fallDragStartSpeed = 16f;
+    [Tooltip("Предел скорости падения, м/с: на ней сопротивление воздуха уравновешивает гравитацию, быстрее тело вниз не летит. Должен быть больше скорости начала торможения; 0 — без предела.")]
+    [SerializeField, Min(0f)] float _maxFallSpeed = 25f;
     [Tooltip("Скорость доворота тела к поверхности горки и к направлению полёта. Больше — быстрее и жёстче выравнивание ориентации.")]
     [SerializeField] float _slideAlignSpeed = 10f;
     [Tooltip("Максимальный наклон тела ногами ВВЕРХ в свободном полёте (пока скорость направлена вверх), градусы. Малый — на вылете с трамплина тело не задирает ноги в небо.")]
@@ -224,6 +228,31 @@ public class PlayerView : MonoBehaviour
     public Transform MovementTransform => transform;
     // Генератор трассы читает это, чтобы ставить приземления прыжков на настоящую дугу.
     public float GravityMultiplier => Mathf.Max(_gravityMultiplier, 1f);
+
+    // Ускорение тела в свободном полёте при скорости vel: гравитация игрока плюс
+    // вертикальное «сопротивление воздуха», которое включается выше _fallDragStartSpeed
+    // и на _maxFallSpeed уравновешивает гравитацию (предел скорости падения).
+    // Им же шагают все прогнозы дуги (прицел, достижимость горки), чтобы совпадали с полётом.
+    public Vector3 FlightAcceleration(Vector3 vel)
+    {
+        Vector3 g = Physics.gravity * GravityMultiplier;
+        return g + FallDragAcceleration(vel, g);
+    }
+
+    Vector3 FallDragAcceleration(Vector3 vel, Vector3 g)
+    {
+        float gMag = g.magnitude;
+        if (_maxFallSpeed <= 0f || gMag < 1e-4f)
+            return Vector3.zero;
+        Vector3 down = g / gMag;
+        float vDown = Vector3.Dot(vel, down);
+        float start = Mathf.Min(_fallDragStartSpeed, _maxFallSpeed * 0.95f);
+        if (vDown <= start)
+            return Vector3.zero;
+        float k = (vDown - start) / Mathf.Max(_maxFallSpeed - start, 0.1f);
+        // Сверх предела (влетел быстрее) — тормозит сильнее, но без рывка.
+        return -down * (gMag * Mathf.Min(k * k, 3f));
+    }
     // Читаются WaterSlideCourse: честность поворотов и тормозные прямые считаются
     // под эти значения игрока.
     public float CorneringGrip => _corneringGrip;
@@ -506,11 +535,11 @@ public class PlayerView : MonoBehaviour
 
         Vector3 pos = GetBodyCenterWorld();
         Vector3 vel = _rigidbody.linearVelocity;
-        Vector3 g = Physics.gravity * GravityMultiplier;
         const float step = 0.1f;
         float t = 0f;
         while (t < _reachHorizon)
         {
+            Vector3 g = FlightAcceleration(vel);
             Vector3 next = pos + vel * step + g * (0.5f * step * step);
             Vector3 seg = next - pos;
             float len = seg.magnitude;
@@ -722,15 +751,21 @@ public class PlayerView : MonoBehaviour
 
     void ApplyExtraGravity()
     {
-        if (_rigidbody == null || _gravityMultiplier <= 1f)
+        if (_rigidbody == null)
             return;
 
-        _rigidbody.AddForce(Physics.gravity * (_gravityMultiplier - 1f) * _rigidbody.mass, ForceMode.Force);
+        // Добавка сверх встроенной 1g + сопротивление воздуха в затяжном падении.
+        Vector3 extra = Physics.gravity * (GravityMultiplier - 1f)
+            + FallDragAcceleration(_rigidbody.linearVelocity, Physics.gravity * GravityMultiplier);
+        if (extra.sqrMagnitude < 1e-8f)
+            return;
+
+        _rigidbody.AddForce(extra, ForceMode.Acceleration);
 
         // Кости куклы падают под обычным 1g; без той же добавки кукла «всплывает»
         // относительно капсулы весь полёт.
         if (_flightRagdoll != null)
-            _flightRagdoll.AddAcceleration(Physics.gravity * (_gravityMultiplier - 1f));
+            _flightRagdoll.AddAcceleration(extra);
     }
 
     // Силы воздушного управления должны разгонять капсулу И живую куклу одинаково,
@@ -743,6 +778,23 @@ public class PlayerView : MonoBehaviour
         _rigidbody.AddForce(acceleration, ForceMode.Acceleration);
         if (_flightRagdoll != null)
             _flightRagdoll.AddAcceleration(acceleration);
+    }
+
+    // Прыжок в воздухе: скорость падения гасится, затем толчок вверх — капсуле и
+    // ВСЕЙ кукле рэгдола разом. Раньше +jump прибавлялся к скорости падения
+    // (на −20 м/с прыжок 15 лишь замедлял падение — «не толкает вверх»), а кукла
+    // получала толчок только через сварку головы и отставала.
+    public void ApplyAirJump(float jumpSpeed)
+    {
+        if (_rigidbody == null || _rigidbody.isKinematic)
+            return;
+
+        Vector3 v = _rigidbody.linearVelocity;
+        float deltaY = Mathf.Max(v.y, 0f) + jumpSpeed - v.y;
+        var delta = Vector3.up * deltaY;
+        _rigidbody.AddForce(delta, ForceMode.VelocityChange);
+        if (_flightRagdoll != null)
+            _flightRagdoll.AddVelocityChange(delta);
     }
 
     // ================= ЕЗДА ПО ПУТИ =================
@@ -1876,11 +1928,11 @@ public class PlayerView : MonoBehaviour
 
         Vector3 pos = GetBodyCenterWorld();
         Vector3 vel = _rigidbody.linearVelocity;
-        Vector3 g = Physics.gravity * GravityMultiplier;
         const float step = 0.05f;
         float radius = _capsule != null ? _capsule.radius : 0.35f;
         for (float t = 0f; t < horizon; t += step)
         {
+            Vector3 g = FlightAcceleration(vel);
             Vector3 next = pos + vel * step + g * (0.5f * step * step);
             Vector3 seg = next - pos;
             float len = seg.magnitude;

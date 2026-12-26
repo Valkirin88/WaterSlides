@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.Collections;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace WaterSlides
@@ -328,10 +330,15 @@ namespace WaterSlides
             return true;
         }
 
+        // Меши уже собраны (Rebuild/RebuildAsync) — повторное включение объекта их не
+        // пересобирает. Трасса создаёт горку выключенной и включает после сборки.
+        bool _built;
+
         void OnEnable()
         {
             EnsureComponents();
-            Rebuild();
+            if (!_built)
+                Rebuild();
         }
 
         void OnValidate()
@@ -353,6 +360,12 @@ namespace WaterSlides
             // Rebuild() cascades into water prefab instantiation; deferred out of
             // OnValidate to avoid "SendMessage cannot be called during OnValidate" spam.
             // OnValidate also fires while ENTERING play mode — defer unconditionally.
+            // В Play горку, которую трасса только что создала (AddComponent тоже
+            // вызывает OnValidate), не пересобираем: её соберёт RebuildAsync, а лишняя
+            // синхронная сборка здесь давала фриз ~200 мс при каждой достройке (19.11.2026).
+            // Правки уже собранной горки в инспекторе по-прежнему пересобирают её.
+            if (Application.isPlaying && !_built)
+                return;
             UnityEditor.EditorApplication.delayCall += () =>
             {
                 if (this != null)
@@ -379,6 +392,76 @@ namespace WaterSlides
             if (visualMesh == null)
                 return;
 
+            ApplyMeshes(visualMesh, rideMesh);
+            RebuildWater(settings, worldPoints);
+            RebuildBoostStrips();
+        }
+
+        // Та же сборка, но без долгого кадра (достройка трассы на ходу): геометрия
+        // считается пошагово на главном потоке и режется по кадрам — не дольше
+        // budgetMs за кадр (WaterSlideMeshBuilder.ComputeSlideGeometrySteps); коллайдер
+        // запекается в фоне (Physics.BakeMesh — нативный код, не держит кадр), а сборка
+        // Mesh, материал и вода идут в отдельных кадрах.
+        public IEnumerator RebuildAsync(float budgetMs)
+        {
+            if (ControlPoints == null || ControlPoints.Count < 2)
+                yield break;
+
+            EnsureComponents();
+            _rideFrames = null;
+            var settings = BuildMeshSettings();
+            var worldPoints = GetWorldControlPoints();
+
+            var geometry = new WaterSlideMeshBuilder.SlideGeometry();
+            var frameTimer = System.Diagnostics.Stopwatch.StartNew();
+            double budget = Mathf.Max(budgetMs, 1f);
+            var steps = WaterSlideMeshBuilder.ComputeSlideGeometrySteps(worldPoints, settings, geometry,
+                () => frameTimer.Elapsed.TotalMilliseconds > budget);
+            while (steps.MoveNext())
+            {
+                yield return null;
+                frameTimer.Restart();
+            }
+            if (geometry.Tube == null)
+                yield break;
+
+            yield return null;
+            if (this == null)
+                yield break;
+            var visualMesh = geometry.Tube.ToMesh("WaterSlide");
+            geometry.Tube.Release();
+            yield return null;
+            if (this == null)
+                yield break;
+            var rideMesh = geometry.Ride?.ToMesh("WaterSlideRideSurface");
+            geometry.Ride?.Release();
+            if (GenerateCollider && rideMesh != null)
+            {
+                // Запечённые данные подхватит MeshCollider при назначении sharedMesh
+                // (опции готовки по умолчанию совпадают).
+                int meshId = rideMesh.GetInstanceID();
+                var bake = Task.Run(() => Physics.BakeMesh(meshId, false));
+                while (!bake.IsCompleted)
+                    yield return null;
+            }
+            yield return null;
+
+            if (this == null)
+                yield break;
+            ApplyMeshes(visualMesh, rideMesh);
+            _rideFrames = geometry.Frames;
+            yield return null;
+
+            if (this == null)
+                yield break;
+            RebuildWater(settings, worldPoints);
+            RebuildBoostStrips();
+        }
+
+        // Назначение готовых мешей: визуальный, материал, коллайдер езды.
+        void ApplyMeshes(Mesh visualMesh, Mesh rideMesh)
+        {
+            _built = true;
             KeepDerivedMeshTransient(visualMesh);
             KeepDerivedMeshTransient(rideMesh);
             _meshFilter.sharedMesh = visualMesh;
@@ -432,15 +515,12 @@ namespace WaterSlides
             {
                 _meshCollider.enabled = false;
             }
-
-            RebuildWater(settings, worldPoints);
-            RebuildBoostStrips();
         }
 
         internal void KeepDerivedMeshTransient(Mesh mesh)
         {
             // OnEnable recreates these meshes from the saved path.
-            if (mesh != null && GetComponentInParent<WaterSlideCourse>() is { PreservesSceneLayout: true })
+            if (mesh != null && GetComponentInParent<WaterSlideCourse>(true) is { PreservesSceneLayout: true })
                 mesh.hideFlags |= HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild;
         }
 
@@ -660,10 +740,11 @@ namespace WaterSlides
             }
         };
 
-        public void SetControlPointsLocal(IReadOnlyList<Vector3> localPoints)
+        public void SetControlPointsLocal(IReadOnlyList<Vector3> localPoints, bool rebuild = true)
         {
             ControlPoints = new List<Vector3>(localPoints);
-            Rebuild();
+            if (rebuild)
+                Rebuild();
         }
 
         public void OffsetControlPoints(Vector3 offset)

@@ -71,6 +71,10 @@ public class EntryPoint : MonoBehaviour
     {
         float bodyClearance = _playerView != null ? _playerView.SpawnBodyClearance : 0.35f;
 
+        // Новая трасса собирается по горке за кадр под экраном загрузки — ждём целиком.
+        while (_course != null && _course.IsGenerating)
+            yield return null;
+
         for (int i = 0; i < _maxWaitFrames; i++)
         {
             if (_course != null && _course.IsReadyForPlayerSpawn(_spawnHeightAboveStart, bodyClearance))
@@ -149,6 +153,17 @@ public class EntryPoint : MonoBehaviour
         Debug.LogWarning(belowCourse
             ? $"EntryPoint: игрок упал ниже трассы (y={pos.y:F1} < {_fallRespawnY:F1}) в позиции {pos} — возвращаю на старт. Если это происходит сразу после появления, значит тело прошло сквозь коллайдер первой горки — сообщи об этом."
             : $"EntryPoint: безнадёжное падение (под телом нет горки {_unreachableConfirmTime:F2} с) в позиции {pos} — игра начинается заново.");
+        // Новая игра — новая случайная трасса: игрок замирает, курс пересобирается,
+        // спавн — когда сборка закончится (как при старте).
+        if (_course != null && _course.NewCourseEachGame && _course.Endless)
+        {
+            _spawned = false;
+            _playerView.PrepareForSpawn();
+            _course.StartNewCourse();
+            StartCoroutine(SpawnWhenCourseReady());
+            return;
+        }
+
         _playerController.SpawnAboveFirstSlide(_course, _spawnHeightAboveStart, _playerView.SpawnBodyClearance);
         _playerView.BeginPlay();
     }
