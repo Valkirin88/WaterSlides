@@ -30,7 +30,7 @@ public static class WaterSlideJumpAnalysis
             jumpForce = so.FindProperty("_slideJumpForce")?.floatValue ?? 9f;
             assistAccel = so.FindProperty("_landingAssistAccel")?.floatValue ?? 25f;
             assistS = so.FindProperty("_landingAssistTargetS")?.floatValue ?? 4f;
-            s_noJumpShortfall = so.FindProperty("_noJumpShortfall")?.floatValue ?? 3f;
+            s_airJump = so.FindProperty("_airJumpForce")?.floatValue ?? 11f;
         }
         float g = Physics.gravity.magnitude * gMul;
         s_assistS = assistS;
@@ -57,15 +57,15 @@ public static class WaterSlideJumpAnalysis
 
             var line1 = new StringBuilder("   no-jump: ");
             var line2 = new StringBuilder("   jump   : ");
-            var line3 = new StringBuilder("   no-jump (rule): ");
+            var line3 = new StringBuilder("   air jump 0.3 s: ");
             var line4 = new StringBuilder("   jump + assist : ");
             for (int s = 6; s <= 34; s += 2)
             {
                 line1.Append(Simulate(end, tan * s, framesB, b.RideHalfWidth, g));
                 Vector3 jumpDir = (up + Vector3.up * 0.65f).normalized;
                 line2.Append(Simulate(end, tan * s + jumpDir * jumpForce, framesB, b.RideHalfWidth, g));
-                line3.Append(Simulate(end, tan * s, framesB, b.RideHalfWidth, g, assistAccel, false));
-                line4.Append(Simulate(end, tan * s + jumpDir * jumpForce, framesB, b.RideHalfWidth, g, assistAccel, true));
+                line3.Append(Simulate(end, tan * s, framesB, b.RideHalfWidth, g, assistAccel, 0.3f));
+                line4.Append(Simulate(end, tan * s + jumpDir * jumpForce, framesB, b.RideHalfWidth, g, assistAccel, 0f));
             }
             sb.AppendLine(line1.ToString());
             sb.AppendLine(line2.ToString());
@@ -77,14 +77,13 @@ public static class WaterSlideJumpAnalysis
     }
 
     static float s_assistS = 4f;
-    static float s_noJumpShortfall = 3f;
+    static float s_airJump = 11f;
 
     // Та же помощь приземлению, что PlayerView.ApplyLandingAssist (без радиуса тела).
-    static Vector3 AssistAccel(Vector3 p, Vector3 v, System.Collections.Generic.IReadOnlyList<WaterSlideMeshBuilder.RideFrame> frames, float g, float limit, bool jumped)
+    static Vector3 AssistAccel(Vector3 p, Vector3 v, System.Collections.Generic.IReadOnlyList<WaterSlideMeshBuilder.RideFrame> frames, float g, float limit)
     {
         float s = 0f; int k = 0;
         while (k < frames.Count - 1 && s < s_assistS) { s += Vector3.Distance(frames[k].Position, frames[k + 1].Position); k++; }
-        if (!jumped) k = 0;
         Vector3 aim = frames[k].Position + frames[k].Up * 0.35f;
         float h = p.y - aim.y;
         float disc = v.y * v.y + 2f * g * h;
@@ -96,15 +95,13 @@ public static class WaterSlideJumpAnalysis
         if (dist < 0.05f) return Vector3.zero;
         Vector3 dir = to / dist;
         float along = Vector3.Dot(Vector3.ProjectOnPlane(v, Vector3.up), dir);
-        float desired = (jumped ? dist : Mathf.Max(dist - s_noJumpShortfall, 0f)) / tFall;
-        float lim = jumped ? limit : limit * 3f;
-        float settle = jumped ? Mathf.Max(tFall * 0.5f, 0.2f) : Mathf.Max(tFall * 0.25f, 0.1f);
-        float acc = Mathf.Clamp((desired - along) / settle, -lim, lim);
-        if (!jumped && acc > 0f) return Vector3.zero;
+        float desired = dist / tFall;
+        float settle = Mathf.Max(tFall * 0.5f, 0.2f);
+        float acc = Mathf.Clamp((desired - along) / settle, -limit, limit);
         return dir * acc;
     }
 
-    static char Simulate(Vector3 p, Vector3 v, System.Collections.Generic.IReadOnlyList<WaterSlideMeshBuilder.RideFrame> frames, float halfWidth, float g, float assist = 0f, bool jumped = true)
+    static char Simulate(Vector3 p, Vector3 v, System.Collections.Generic.IReadOnlyList<WaterSlideMeshBuilder.RideFrame> frames, float halfWidth, float g, float assist = 0f, float airJumpAt = 0f)
     {
         const float dt = 0.01f;
         float prevH = float.NaN;
@@ -116,7 +113,11 @@ public static class WaterSlideJumpAnalysis
         for (int step = 0; step < 800; step++)
         {
             v += Vector3.down * g * dt;
-            if (assist > 0f) v += AssistAccel(p, v, frames, g, assist, jumped) * dt;
+            float time = step * dt;
+            if (airJumpAt > 0f && time >= airJumpAt && time - dt < airJumpAt)
+                v.y = Mathf.Max(v.y, 0f) + s_airJump;
+            // Помощь приземлению работает только после прыжка (PlayerView.ApplyLandingAssist).
+            if (assist > 0f && time >= airJumpAt) v += AssistAccel(p, v, frames, g, assist) * dt;
             p += v * dt;
             if (p.y < lowestFrame - 30f) break;
             int j = Nearest(frames, p);

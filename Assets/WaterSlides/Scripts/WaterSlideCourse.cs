@@ -59,17 +59,17 @@ namespace WaterSlides
         [Min(1)] public int SlidesBehind = 1;
 
         [Header("Connection Between Slides")]
-        [Tooltip("Желаемая дистанция прыжка вдоль направления вылета с конца предыдущей горки (метры). Может быть урезана, если баллистика при расчётной скорости вылета не дотягивает (см. AssumedExitSpeed и MaxJumpDrop).")]
+        [Tooltip("Желаемая дистанция прыжка вдоль направления вылета с конца предыдущей горки (метры). Урезается, если на ней нельзя одновременно долететь с прыжком на медленном вылете и не долететь без прыжка на быстром (см. NoJumpMissSpeed).")]
         public FloatRange JumpGap = new() { Min = 4f, Max = 9f };
 
-        [Tooltip("Расчётная скорость вылета с горки, м/с. Вход следующей горки ставится на баллистической дуге под ЭТУ скорость и фактическую гравитацию игрока. ВАЖНО: держи близко к реальной скорости вылета (обычно у потолка _maxSlideSpeed ≈ 16). Слишком МАЛО — дуга крутая, вход ставится близко и низко, а реально быстрый игрок летит полого и ПЕРЕЛЕТАЕТ его. Слишком МНОГО — заторможенный на поворотах вылет не дотянет и упадёт в провал. 14 — компромисс с лёгким запасом на торможение.")]
+        [Tooltip("Расчётная скорость вылета с горки, м/с. Игрок подтягивается к ней перед концом горки, и вход следующей ставится так, чтобы с ПРЫЖКОМ на этой скорости тело прошло чуть выше его края.")]
         [Min(3f)] public float AssumedExitSpeed = 14f;
 
-        [Tooltip("Минимальная просадка входа следующей горки вниз относительно конца предыдущей, м.")]
-        [Min(0.5f)] public float MinJumpDrop = 1.5f;
+        [Tooltip("До какой скорости вылета (м/с) перелёт БЕЗ прыжка должен проходить под входом следующей горки. Недолёт честный: его создаёт место входа, полёт не притормаживается. Больше — прыжки короче, а входы выше.")]
+        [Min(10f)] public float NoJumpMissSpeed = 28f;
 
-        [Tooltip("Максимальная просадка входа следующей горки вниз, м. Если баллистике при расчётной скорости нужно упасть глубже — дистанция прыжка урезается, чтобы вписаться в этот предел. Это ГЛАВНЫЙ ограничитель того, как далеко разлетаются горки: дальше по горизонтали = физически ниже (баллистика), поэтому маленький предел жмёт горки близко. Больше — горки дальше и с более глубокими провалами между ними.")]
-        [Min(1f)] public float MaxJumpDrop = 16f;
+        [Tooltip("Запас высоты над краем входа для прыжка на расчётной скорости, м (радиус тела плюс запас на поздний прыжок).")]
+        [Min(0f)] public float EntryClearance = 0.7f;
 
         [Tooltip("Диапазон смещения начала следующей горки ВБОК от направления вылета (метры; минус — влево, плюс — вправо). Задаёт разброс трассы по ширине; вход при этом строится вдоль реальной хорды прыжка, поэтому угол входа остаётся согласован с полётом.")]
         public FloatRange JumpOffsetX = new() { Min = -3f, Max = 3f };
@@ -105,7 +105,7 @@ namespace WaterSlides
         [Tooltip("Расширять повороты, которые на расчётной скорости подхода не удержать (вкл — крутых поворотов на быстрой трассе почти не остаётся). Выкл — радиус остаётся крутым, перед поворотом вставляется прямая, где игрок может затормозить сам; не затормозил — вылетел.")]
         public bool WidenUnfairTurns = true;
 
-        [Tooltip("Доля дистанции прыжка, на которую вход следующей горки продлевается НАЗАД вверх по хорде (ловля медленных вылетов). 0.6 — ловит вылеты вплоть до ~8 м/с; 0.3 — заторможенный вылет не долетает, нужно разгоняться (W) перед концом горки.")]
+        [Tooltip("Длина прямого ловящего участка в начале следующей горки, доля дистанции прыжка (2–12 м).")]
         [Range(0f, 0.8f)] public float CatchRampFraction = 0.6f;
 
         [Header("Loops")]
@@ -383,13 +383,53 @@ namespace WaterSlides
             return speed * Mathf.Sin(rad) * t + 0.5f * gravity * t * t;
         }
 
-        // Horizontal distance at which the same arc has fallen by the given drop.
-        static float BallisticDistanceAt(float drop, float speed, float launchDownDeg, float gravity)
+        // Высота дуги (относительно точки вылета) на горизонтальном удалении distance.
+        static float ArcHeightAt(Vector3 velocity, float distance, float gravity)
         {
-            float rad = launchDownDeg * Mathf.Deg2Rad;
-            float downSpeed = speed * Mathf.Sin(rad);
-            float t = (-downSpeed + Mathf.Sqrt(downSpeed * downSpeed + 2f * gravity * Mathf.Max(drop, 0.01f))) / gravity;
-            return Mathf.Max(speed * Mathf.Cos(rad), 0.5f) * t;
+            float horizontal = Mathf.Max(new Vector2(velocity.x, velocity.z).magnitude, 0.5f);
+            float t = distance / horizontal;
+            return velocity.y * t - 0.5f * gravity * t * t;
+        }
+
+        // Место края входа следующей горки по НАСТОЯЩЕМУ концу построенной. Прыжок на
+        // расчётной скорости проходит над краем с запасом EntryClearance, вылет без
+        // прыжка даже на NoJumpMissSpeed — под ним. Если на желаемой дистанции такого
+        // зазора нет, дистанция укорачивается; иначе берётся лучшая из возможных.
+        void PlaceNextEntry(Vector3 tangent, Vector3 up, ref float forward, ref float lateral,
+            out float height, out float pitchDown)
+        {
+            const float MinDistance = 7f;
+            // Радиус тела плюс запас: без прыжка тело не должно задеть край снизу.
+            const float MissGap = 1f;
+            var player = FindFirstObjectByType<PlayerView>(FindObjectsInactive.Include);
+            float jumpForce = player != null ? player.SlideJumpForce : 9f;
+            float gravity = PlayerGravity();
+            Vector3 jumpVelocity = tangent * RequiredJumpSpeed + PlayerView.SlideJumpDirection(up) * jumpForce;
+            Vector3 missVelocity = tangent * Mathf.Max(NoJumpMissSpeed, RequiredJumpSpeed);
+
+            float wanted = Mathf.Max(forward, MinDistance);
+            float best = wanted;
+            float bestGap = float.NegativeInfinity;
+            for (float d = wanted; d >= MinDistance; d -= 0.5f)
+            {
+                float gap = ArcHeightAt(jumpVelocity, d, gravity) - EntryClearance - ArcHeightAt(missVelocity, d, gravity);
+                if (gap > bestGap)
+                {
+                    bestGap = gap;
+                    best = d;
+                }
+                if (gap >= MissGap)
+                    break;
+            }
+
+            lateral *= best / Mathf.Max(forward, 0.01f);
+            forward = best;
+            height = ArcHeightAt(jumpVelocity, best, gravity) - EntryClearance;
+
+            // Вход положе падения прыжка: дуга входит в жёлоб сверху, а не снизу.
+            float horizontal = Mathf.Max(new Vector2(jumpVelocity.x, jumpVelocity.z).magnitude, 0.5f);
+            float fall = gravity * best / horizontal - jumpVelocity.y;
+            pitchDown = Mathf.Clamp(Mathf.Atan2(fall, horizontal) * Mathf.Rad2Deg * 0.5f, 8f, 20f);
         }
 
         public bool IsReadyForPlayerSpawn(float heightOffset, float bodyClearance)
@@ -457,6 +497,7 @@ namespace WaterSlides
                 return;
 
             UpdateCheckpoint(playerIndex);
+            UpdateSlideRecord(playerIndex);
 
             // По одной горке за проверку: сборка меша + коллайдера + воды — заметная
             // работа, размазываем её по кадрам.
@@ -689,6 +730,32 @@ namespace WaterSlides
             Debug.Log($"WaterSlideCourse: старт теперь с горки {global + 1}.");
         }
 
+        // ---- Счёт горок для HUD ----
+
+        // Номер горки игрока (с 1) и дальняя горка уровня за всё время. Лучшая хранится
+        // отдельно от прогресса трассы и переживает его сброс.
+        public int CurrentSlideNumber { get; private set; } = 1;
+        public int BestSlideNumber { get; private set; } = 1;
+        bool _recordLoaded;
+
+        void UpdateSlideRecord(int playerIndex)
+        {
+            if (!_recordLoaded)
+            {
+                BestSlideNumber = Mathf.Max(PlayerPrefs.GetInt(ProgressKey + "Best", 1), 1);
+                _recordLoaded = true;
+            }
+            // Номер меняется касанием горки, а не пролётом рядом с ней.
+            bool landed = _player.IsOnSlide && _player.CurrentSlide == _slides[playerIndex];
+            if (landed || !_player.HasSlideContactSinceSpawn)
+                CurrentSlideNumber = _firstSlideIndex + playerIndex + 1;
+            if (!landed || CurrentSlideNumber <= BestSlideNumber)
+                return;
+            BestSlideNumber = CurrentSlideNumber;
+            PlayerPrefs.SetInt(ProgressKey + "Best", BestSlideNumber);
+            PlayerPrefs.Save();
+        }
+
         void SaveProgress(int index, SlideStartState state)
         {
             string k = ProgressKey;
@@ -916,14 +983,10 @@ namespace WaterSlides
                 // "match" exit style needs the launch angle, and the landing placement
                 // below then reuses these exact values.
                 //
-                // The landing is placed ON the flight arc computed for AssumedExitSpeed
-                // under the player's REAL gravity. The old geometric rule (drop = 60% of
-                // the gap) needed a near-cap, no-braking exit for the longest jumps —
-                // slower exits (normal after braking through a turn) fell short into the
-                // void. Now a slow exit still reaches the entry, and a fast one simply
-                // overflies it and lands a bit further along the slide.
+                // Место входа считается ПОСЛЕ сборки, по настоящему концу горки
+                // (PlaceNextEntry).
                 bool hasNextJump = Endless || i < SlideCount - 1;
-                float jumpForward = 0f, jumpLateral = 0f, jumpStep = 0f;
+                float jumpForward = 0f, jumpLateral = 0f;
 
                 // Exit style: up (ski jump), down along the launch (match), or straight.
                 float kickAngle = 0f, kickLength = 0f;
@@ -938,13 +1001,7 @@ namespace WaterSlides
 
                 if (hasNextJump)
                 {
-                    // The offsets are relative to the EXIT HEADING (lateral / along), not
-                    // world axes: a world-axis offset rotated with the course, and when it
-                    // happened to point AGAINST the exit it shrank the jump's horizontal
-                    // reach while the drop was budgeted for a longer one — the entry got
-                    // built as a steep cliff at a very different angle than the previous
-                    // exit. Heading-relative offsets make the horizontal chord length
-                    // exact BEFORE the slide is built, so the drop matches the geometry.
+                    // Смещения — относительно направления вылета (вбок / вдоль), не осей мира.
                     jumpForward = Mathf.Max(JumpGap.Sample(slideRng), 1f)
                         + Mathf.Max(JumpOffsetZ.Sample(slideRng), 0f);
                     jumpLateral = JumpOffsetX.Sample(slideRng);
@@ -953,36 +1010,16 @@ namespace WaterSlides
                     float gravity = PlayerGravity();
                     float speed = Mathf.Max(AssumedExitSpeed, 3f);
 
-                    // Assumed launch angle for the reachability calc. An up-kick only adds
-                    // range, so it safely counts as horizontal; straight ends usually
-                    // leave slightly nose-down, hence the 8°. The safety margin covers
-                    // steeper-than-assumed exits and the frame of the entry itself.
-                    const float safety = 1.15f;
-                    float launchDown = kickUp ? 0f : 8f;
+                    float launchDown = 8f;
                     if (kickMatch)
                     {
                         // The match style bends the lip DOWN along the launch; the bend
                         // steepens the fall, so its angle feeds back into the drop. One
                         // provisional pass fixes the angle (capped: aiming straight at a
                         // deep entry would turn the exit into a cliff dive).
-                        float provisionalDrop = BallisticDropAt(distance, speed, 8f, gravity) * safety;
+                        float provisionalDrop = BallisticDropAt(distance, speed, 8f, gravity);
                         launchDown = Mathf.Min(Mathf.Atan2(provisionalDrop, distance) * Mathf.Rad2Deg, 25f);
                     }
-
-                    jumpStep = BallisticDropAt(distance, speed, launchDown, gravity) * safety;
-                    if (jumpStep > MaxJumpDrop)
-                    {
-                        // Too deep — keep the drop and shorten the jump instead, so the
-                        // entry stays on the assumed-speed arc. The chord shrinks
-                        // PROPORTIONALLY (forward and lateral together), preserving its
-                        // direction relative to the exit.
-                        float maxDistance = BallisticDistanceAt(MaxJumpDrop / safety, speed, launchDown, gravity);
-                        float scale = Mathf.Min(1f, maxDistance / Mathf.Max(distance, 0.01f));
-                        jumpForward = Mathf.Max(jumpForward * scale, 1.5f);
-                        jumpLateral *= scale;
-                        jumpStep = MaxJumpDrop;
-                    }
-                    jumpStep = Mathf.Max(jumpStep, Mathf.Min(MinJumpDrop, MaxJumpDrop));
 
                     if (kickMatch)
                     {
@@ -1035,51 +1072,36 @@ namespace WaterSlides
 
                 if (hasNextJump)
                 {
-                    // Use the ACTUAL rendered end of the slide (the mesh can push it lower than the
-                    // raw control point), so the next entrance really sits below the previous exit.
-                    Vector3 worldEnd = slide.ProcessedWorldEnd;
-                    var exitTangent = slide.ProcessedWorldEndTangent;
+                    // Настоящий конец собранной горки — тот же, с которого вылетает игрок.
+                    var rideFrames = slide.RideFrames;
+                    bool hasFrames = rideFrames != null && rideFrames.Count > 1;
+                    Vector3 worldEnd = hasFrames ? rideFrames[rideFrames.Count - 1].Position : slide.ProcessedWorldEnd;
+                    Vector3 exitTangent = (hasFrames ? rideFrames[rideFrames.Count - 1].Forward : slide.ProcessedWorldEndTangent).normalized;
+                    Vector3 exitUp = hasFrames ? rideFrames[rideFrames.Count - 1].Up.normalized : Vector3.up;
 
                     var heading = Vector3.ProjectOnPlane(exitTangent, Vector3.up);
                     if (heading.sqrMagnitude < 1e-4f)
                         heading = Vector3.forward;
                     heading.Normalize();
 
-                    // Jump forward along the exit heading (plus the heading-relative
-                    // lateral offset) and down by the BALLISTIC drop computed above for
-                    // AssumedExitSpeed — the entry sits on (or slightly below) the
-                    // assumed flight arc. The values were pre-sampled before building
-                    // this slide — the "match" exit style bent the lip to exactly this
-                    // launch angle.
+                    PlaceNextEntry(exitTangent, exitUp, ref jumpForward, ref jumpLateral,
+                        out float entryHeight, out float entryPitch);
                     Vector3 exitRight = Vector3.Cross(Vector3.up, heading);
                     exitRight = exitRight.sqrMagnitude > 1e-4f ? exitRight.normalized : Vector3.right;
                     Vector3 landing = worldEnd + heading * jumpForward + exitRight * jumpLateral
-                        + Vector3.down * jumpStep;
+                        + Vector3.up * entryHeight;
 
-                    // Entry aims along the actual jump chord, so it stays codirectional with the flight.
-                    pendingEntryDir = (landing - worldEnd).normalized;
-                    if (pendingEntryDir.y > -0.05f)
-                    {
-                        var chordHoriz = new Vector3(landing.x - worldEnd.x, 0f, landing.z - worldEnd.z);
-                        if (chordHoriz.sqrMagnitude < 1e-4f)
-                            chordHoriz = heading;
-                        pendingEntryDir = (chordHoriz.normalized + Vector3.down * 0.5f).normalized;
-                    }
+                    // Вход смотрит вдоль линии прыжка с заданным уклоном.
+                    var chord = new Vector3(landing.x - worldEnd.x, 0f, landing.z - worldEnd.z).normalized;
+                    float pitchRad = entryPitch * Mathf.Deg2Rad;
+                    pendingEntryDir = chord * Mathf.Cos(pitchRad) + Vector3.down * Mathf.Sin(pitchRad);
 
-                    // CATCH RAMP: start the next slide UP the jump chord, not at the landing
-                    // point itself. The landing sits on the arc for AssumedExitSpeed; a SLOWER
-                    // real exit (braked through a corner) flies a steeper arc that passes BELOW
-                    // that point — and the ride collider is the inner surface only (one-sided),
-                    // so a body arriving from outside sailed straight through the slide
-                    // ("пролетает сквозь горку"). A slow arc crosses the chord line upstream of
-                    // the landing (at ~40-60% of the gap for exits down to ~8 m/s), so extending
-                    // the entry flume up the chord catches those arcs from the INSIDE. Fast
-                    // exits are unaffected — their flatter arcs still overfly the entry and land
-                    // further along the slide, as before.
+                    // Прямой ловящий участок ЗА краем входа. Навстречу прыжку его
+                    // выдвигать нельзя: край поднялся бы, и дуга прошла бы под ним.
                     float catchLength = Mathf.Clamp(
                         Mathf.Sqrt(jumpForward * jumpForward + jumpLateral * jumpLateral) * CatchRampFraction, 2f, 12f);
                     pendingCatchLength = catchLength;
-                    cursorPos = landing - pendingEntryDir * catchLength;
+                    cursorPos = landing;
                 }
             }
 

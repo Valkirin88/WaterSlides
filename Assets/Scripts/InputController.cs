@@ -5,8 +5,10 @@ using UnityEngine.InputSystem;
 //  * Палец (или левая кнопка мыши) на экране: его ГОРИЗОНТАЛЬНОЕ положение задаёт
 //    целевое поперечное положение в жёлобе (LateralTarget, −1 — левая стенка,
 //    +1 — правая). В воздухе то же положение работает как стрейф (TurnAxis).
-//  * Второй палец (или правая кнопка мыши, или S) — тормоз.
-//  * Короткий тап без движения — прыжок.
+//  * Второй палец: короткий тап — прыжок, удержание — тормоз. Правая кнопка мыши
+//    и S — тормоз сразу.
+//  * Короткий тап первым пальцем без движения — тоже прыжок, руль он не сдвигает.
+//    Разбор касаний — FingerGestures.
 //  * Клавиатура: A/D плавно двигают ту же цель (положение запоминается, как
 //    ползунок), W / стрелка вверх — газ (разгон выше потолка, см. PlayerView._throttleSpeedBonus), пробел — прыжок.
 public class InputController
@@ -33,9 +35,11 @@ public class InputController
     const float ScreenSpanFraction = 0.7f;
     // Скорость хода цели от клавиш A/D, долей ширины в секунду.
     const float KeyboardTargetRate = 4f;
-    // Тап: отпустить раньше этого времени и сдвинуть меньше этого расстояния.
-    const float TapMaxDuration = 0.22f;
-    const float TapMaxMovePixels = 24f;
+    // Сдвиг пальца, который ещё считается неподвижным тапом, мм экрана (в пикселях
+    // порог зависел от плотности: 24 px на телефоне — всего ~1.3 мм).
+    const float TapSlopMillimeters = 2.5f;
+    // Если устройство не сообщает плотность экрана.
+    const float TapSlopFallbackPixels = 24f;
     // Сглаживание цели (06.11.2026, жалоба «персонаж дёрганый»): палец задаёт
     // сырую цель, наружу отдаётся цель, догоняющая её за ~SmoothTime и не
     // быстрее MaxRate ширин/с. Касание в другом месте экрана больше не
@@ -46,16 +50,15 @@ public class InputController
     // плавно, без скачка до 0.12 на границе.
     const float AirDeadZone = 0.1f;
 
-    float _lateralTarget;
+    readonly FingerGestures _gestures = new();
+    readonly System.Collections.Generic.List<FingerGestures.Finger> _fingers = new();
+    // Id «пальца» мыши; id касаний у Input System положительные.
+    const int MouseFingerId = -1;
     float _smoothedTarget;
     float _smoothedTargetVel;
     bool _jumpLatched;
     bool _pointerBlocked;
     readonly System.Collections.Generic.HashSet<int> _blockedTouches = new();
-    bool _pointerWasDown;
-    float _pointerDownTime;
-    Vector2 _pointerDownPos;
-    bool _pointerMoved;
 
     public void Update()
     {
@@ -63,9 +66,7 @@ public class InputController
         float throttle = 0f;
         bool jump = false;
         bool brake = false;
-        bool pointerDown = false;
-        Vector2 pointerPos = default;
-        int pointerCount = 0;
+        _fingers.Clear();
 
         // ---- Касания ----
         var touchscreen = Touchscreen.current;
@@ -87,29 +88,20 @@ public class InputController
                     _blockedTouches.Add(i);
                 if (_blockedTouches.Contains(i))
                     continue;
-                if (pointerCount == 0)
-                    pointerPos = touch.position.ReadValue();
-                pointerCount++;
+                _fingers.Add(new FingerGestures.Finger { Id = touch.touchId.ReadValue(), Position = touch.position.ReadValue() });
             }
-            pointerDown = pointerCount > 0;
         }
 
         // ---- Мышь (редактор / ПК); в Device Simulator мышь уже приходит касанием ----
         var mouse = Mouse.current;
-        if (!pointerDown && mouse != null && mouse.leftButton.isPressed)
+        if (_fingers.Count == 0 && mouse != null && mouse.leftButton.isPressed)
         {
             if (mouse.leftButton.wasPressedThisFrame)
                 _pointerBlocked = RideHud.IsPaused || RideHud.IsScreenPointOnHud(mouse.position.ReadValue());
             if (!_pointerBlocked)
-            {
-                pointerDown = true;
-                pointerCount = 1;
-                pointerPos = mouse.position.ReadValue();
-            }
+                _fingers.Add(new FingerGestures.Finger { Id = MouseFingerId, Position = mouse.position.ReadValue() });
         }
         if (mouse != null && mouse.rightButton.isPressed)
-            brake = true;
-        if (pointerCount >= 2)
             brake = true;
 
         // ---- Клавиатура ----
@@ -128,33 +120,15 @@ public class InputController
                 brake = true;
             jump = keyboard.spaceKey.wasPressedThisFrame;
 
-            if (!pointerDown && Mathf.Abs(keyTurn) > 0.01f)
-                _lateralTarget = Mathf.Clamp(_lateralTarget + keyTurn * KeyboardTargetRate * Time.unscaledDeltaTime, -1f, 1f);
+            if (_fingers.Count == 0 && Mathf.Abs(keyTurn) > 0.01f)
+                _gestures.Target = Mathf.Clamp(_gestures.Target + keyTurn * KeyboardTargetRate * Time.unscaledDeltaTime, -1f, 1f);
         }
 
-        // ---- Положение пальца → цель ----
-        if (pointerDown)
-        {
-            float width = Mathf.Max(Screen.width, 1);
-            float x = (pointerPos.x / width - 0.5f) * 2f / ScreenSpanFraction;
-            _lateralTarget = Mathf.Clamp(x, -1f, 1f);
-
-            if (!_pointerWasDown)
-            {
-                _pointerDownTime = Time.unscaledTime;
-                _pointerDownPos = pointerPos;
-                _pointerMoved = false;
-            }
-            else if ((pointerPos - _pointerDownPos).sqrMagnitude > TapMaxMovePixels * TapMaxMovePixels)
-                _pointerMoved = true;
-        }
-        else if (_pointerWasDown)
-        {
-            // Отпустили: короткий тап без движения — прыжок.
-            if (!_pointerMoved && Time.unscaledTime - _pointerDownTime < TapMaxDuration)
-                jump = true;
-        }
-        _pointerWasDown = pointerDown;
+        // ---- Жесты: руль, прыжок, тормоз ----
+        float slop = Screen.dpi > 1f ? Screen.dpi * TapSlopMillimeters / 25.4f : TapSlopFallbackPixels;
+        if (_gestures.Process(_fingers, Time.unscaledTime, Screen.width, ScreenSpanFraction, slop))
+            jump = true;
+        brake |= _gestures.Brake;
 
         // Пауза: ввод игры не слушается (тап по «Продолжить» не должен прыгать).
         if (RideHud.IsPaused)
@@ -166,8 +140,8 @@ public class InputController
         }
 
         float dt = Time.unscaledDeltaTime;
-        _smoothedTarget = Mathf.SmoothDamp(_smoothedTarget, _lateralTarget, ref _smoothedTargetVel, TargetSmoothTime, TargetMaxRate, dt);
-        if (pointerDown)
+        _smoothedTarget = Mathf.SmoothDamp(_smoothedTarget, _gestures.Target, ref _smoothedTargetVel, TargetSmoothTime, TargetMaxRate, dt);
+        if (_gestures.Steering)
         {
             float mag = Mathf.Abs(_smoothedTarget);
             turn = mag > AirDeadZone ? Mathf.Sign(_smoothedTarget) * (mag - AirDeadZone) / (1f - AirDeadZone) : 0f;
@@ -196,7 +170,7 @@ public class InputController
     // Возврат цели в центр (респавн).
     public void ResetLateralTarget()
     {
-        _lateralTarget = 0f;
+        _gestures.ResetTarget();
         _smoothedTarget = 0f;
         _smoothedTargetVel = 0f;
     }

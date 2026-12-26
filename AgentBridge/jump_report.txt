@@ -1,22 +1,22 @@
 g=19,6 jump=9,0 slides=5
-#0->1 Slide_1_Open_Rounded exitPitch=15,4° gap=8,4m drop=7,8m half=1,20 glass=False
-   no-jump: UCCCCCSSSSSOOOO
-   jump   : CCCSSSSSOOOOOOO
-   no-jump (rule): UUUUUUUUUSSSOOO
-   jump + assist : CCCCCCCCSSCCCCC
-#1->2 Slide_2_Open_Rounded exitPitch=-12,6° gap=8,6m drop=7,8m half=1,21 glass=False
-   no-jump: UUUCCCCCCCCCCCC
-   jump   : UCCCCCCCCCCSSSS
-   no-jump (rule): UUUUUUUUUUUUUUU
-   jump + assist : CCCCCCCCCCCCCCC
-#2->3 Slide_3_Open_Rounded exitPitch=-50,2° gap=11,2m drop=10,0m half=1,18 glass=True
+#0->1 Slide_3_Open_Rounded exitPitch=14,4° gap=16,9m drop=-1,9m half=1,22 glass=False
    no-jump: UUUUUUUUUUUUUUU
-   jump   : UUUUUUUUUUUUUUU
-   no-jump (rule): UUUUUUUUUUUUUUU
+   jump   : UUUUUSOUUUUSSOO
+   air jump 0.3 s: USSSSSSSSSSSSSS
+   jump + assist : USSSSSSSSSSSSSS
+#1->2 Slide_4_Open_Rounded exitPitch=-14,8° gap=16,9m drop=7,2m half=1,19 glass=False
+   no-jump: UUUUUUUUUUUUUSS
+   jump   : UUUUUSSSSSSSSSO
+   air jump 0.3 s: CCCSSSCCCCCCCCC
+   jump + assist : CCCCCSSSSSSSSSS
+#2->3 Slide_5_Open_Rounded exitPitch=-17,4° gap=15,2m drop=6,1m half=1,24 glass=False
+   no-jump: UUUUUUUUUUUUUUU
+   jump   : UUUUUSSSSSSSSUU
+   air jump 0.3 s: CSSSSSCCCCCCSSS
+   jump + assist : CCSSSSSSSSSSSSS
+#3->4 Slide_6_Open_Rounded exitPitch=-25,0° gap=14,8m drop=8,7m half=1,19 glass=False
+   no-jump: UUUUUUUUUUUUUUU
+   jump   : UUUUUSSSSSSSSSS
+   air jump 0.3 s: CCSSSCCCCCCCCCC
    jump + assist : CCCSSSSSSSSSSSS
-#3->4 Slide_4_Open_Rounded exitPitch=-12,6° gap=8,5m drop=7,8m half=1,11 glass=False
-   no-jump: UUUSSSSSSSSSSSO
-   jump   : USSSSSSSOOOOOOO
-   no-jump (rule): UUUUUUUUUUUUSSO
-   jump + assist : CSSSSSSSSSSSSSS
 legend: per speed 6,8..34 m/s: C caught on floor, S caught only with strafe (lateral miss < 4 m), U under (passes below the slide / short), O over (never comes down onto it in reach)

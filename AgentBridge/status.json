@@ -1,8 +1,8 @@
 {
-  "heartbeat": "22:03:37",
+  "heartbeat": "19:55:11",
   "playing": false,
   "compiling": false,
-  "lastCmdId": 12739,
-  "probe": "absent",
-  "lastCsv": ""
+  "lastCmdId": 12773,
+  "probe": "finished",
+  "lastCsv": "E:/UnityProjects/WaterSlides/AgentBridge/run_195356.csv"
 }

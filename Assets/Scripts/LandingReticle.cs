@@ -70,10 +70,6 @@ public class LandingReticle : MonoBehaviour
             // текущую горку (короткий подскок) и следующую по маршруту.
             onTarget = hasLanding && landSlide != null
                 && (landSlide == _player.CurrentSlide || landSlide == _player.NextSlide);
-            // На перелёте к следующей горке без прыжка не долететь (10.11.2026):
-            // дуга красная, пока игрок не прыгнет в воздухе — это и есть подсказка.
-            if (_player.NeedsJumpToReachNext)
-                onTarget = false;
         }
 
         // ---- Кольцо входа ---- (по умолчанию выключено: пользователь попросил убрать 28.10.2026)

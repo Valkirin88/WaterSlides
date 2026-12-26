@@ -102,6 +102,10 @@ public class RideHud : MonoBehaviour
     bool _subscribed;
     int _shownScore = -1, _shownBest = -1, _shownSpeed = -1, _shownDangerStage = -1;
 
+    Text _slideText;
+    int _shownSlide = -1;
+    int _shownBestSlide = -1;
+
     public float Score => _score;
 
     void Awake()
@@ -153,6 +157,11 @@ public class RideHud : MonoBehaviour
             _scoreText.transform.SetParent(root, false);
             PlaceText(_scoreText, new Vector2(0f, 1f), new Vector2(151f, -39f), new Vector2(182f, 84f), TextAnchor.MiddleLeft, 58, Color.white);
             if (_bestText != null) _bestText.gameObject.SetActive(false);
+
+            // Прогресс по трассе — под панелью очков: «ГОРКА 12 · ЛУЧШАЯ 15».
+            EnsurePanel(root, "Slide Pill", new Vector2(0f, 1f), new Vector2(34f, -146f), new Vector2(384f, 62f), Color.white);
+            _slideText = EnsureCaption(root, "HUD Slide Number", "", new Vector2(0f, 1f), new Vector2(50f, -149f),
+                new Vector2(352f, 56f), 30, Color.white, TextAnchor.MiddleCenter);
 
             // Плашка множителя очков «×2,4 ОЧКИ»: капсула прямо ПОД спидометром (тот
             // же якорь, что у группы скорости) — видна с ×2 и выше, число растёт вместе
@@ -910,6 +919,21 @@ public class RideHud : MonoBehaviour
         _score = 0f;
     }
 
+    void UpdateSlideNumber()
+    {
+        if (_course == null)
+            _course = FindFirstObjectByType<WaterSlides.WaterSlideCourse>();
+        if (_course == null || _slideText == null)
+            return;
+        int number = _course.CurrentSlideNumber;
+        int best = _course.BestSlideNumber;
+        if (number == _shownSlide && best == _shownBestSlide)
+            return;
+        _shownSlide = number;
+        _shownBestSlide = best;
+        _slideText.text = "ГОРКА " + number + "  ·  ЛУЧШАЯ " + best;
+    }
+
     void CommitBest()
     {
         if (_score > _best)
@@ -991,6 +1015,8 @@ public class RideHud : MonoBehaviour
                     _best = _score;
             }
         }
+
+        UpdateSlideNumber();
 
         int scoreInt = Mathf.FloorToInt(_score);
         if (_scoreText != null && scoreInt != _shownScore)

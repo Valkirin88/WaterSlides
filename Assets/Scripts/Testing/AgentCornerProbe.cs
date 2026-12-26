@@ -56,6 +56,8 @@ public class AgentCornerProbe : MonoBehaviour
     bool _prevValid;
     bool _prevRiding;
     int _eventCount;
+    float _nextAudioLog;
+    WaterSlides.WaterSlideGenerator _jumpedFrom;
     readonly StringBuilder _sb = new();
 
     Camera _camera;
@@ -147,6 +149,9 @@ public class AgentCornerProbe : MonoBehaviour
         if (SteerMode == "aim" || SteerMode == "drive" || SteerMode == "hold" || SteerMode == "lean")
             return _view != null && !_view.IsOnSlide ? AimAtNextSlide() : 0f;
 
+        if ((SteerMode == "jumper" || SteerMode == "nojump") && _view != null)
+            return _view.IsOnSlide ? 0f : AimAtLanding();
+
         if (_view != null && !_view.IsOnSlide)
             return 0f;
 
@@ -164,6 +169,30 @@ public class AgentCornerProbe : MonoBehaviour
                 if (cycle < 27f) return -1f;
                 return 0f;
         }
+    }
+
+    // Как игрок по прицелу: доворот к точке следующей горки, где дуга опустится до
+    // её уровня. Плавный, без раскачки (AimAtNextSlide бьёт стрейфом из упора в упор).
+    float AimAtLanding()
+    {
+        var next = _view.NextSlide;
+        if (next == null || next.RideFrames == null)
+            return 0f;
+        Vector3 heading = _view.FlightHeading;
+        Vector3 right = Vector3.Cross(Vector3.up, heading).normalized;
+        Vector3 pos = _view.BodyCenter;
+        Vector3 vel = _rb.linearVelocity;
+        float forward = Mathf.Max(Vector3.Dot(vel, heading), 1f);
+        float g = Physics.gravity.magnitude * _view.GravityMultiplier;
+        foreach (var f in next.RideFrames)
+        {
+            float t = Vector3.Dot(f.Position - pos, heading) / forward;
+            if (t < 0f || pos.y + vel.y * t - 0.5f * g * t * t > f.Position.y + 0.4f)
+                continue;
+            float error = Vector3.Dot(f.Position - pos, right) - Vector3.Dot(vel, right) * 0.15f;
+            return Mathf.Clamp(error * 0.8f, -1f, 1f);
+        }
+        return 0f;
     }
 
     float AimAtNextSlide()
@@ -278,7 +307,9 @@ public class AgentCornerProbe : MonoBehaviour
         // на t=8..16 зажат тормоз S (проверка провала ниже минимальной скорости).
         float speed = _rb != null ? _rb.linearVelocity.magnitude : 0f;
         bool braking = (SteerMode == "brake" && _t >= 8f && _t < 16f)
-            || (SteerMode == "drive" && NeedsBrakeAhead(speed));
+            || (SteerMode == "drive" && NeedsBrakeAhead(speed))
+            // Внимательный игрок тормозит, когда шкала скорости краснеет.
+            || ((SteerMode == "jumper" || SteerMode == "nojump") && (_view.CornerDanger > 0.9f || (_view.IsOnSlide && speed > 26f)));
         // "gas" — W зажат ПОСТОЯННО (без потолка 15): проверка выноса по инерции
         // на полном газу, когда регулятор поворотов отключён зажатым газом.
         bool fullGas = SteerMode == "gas";
@@ -292,7 +323,7 @@ public class AgentCornerProbe : MonoBehaviour
         // режимах газа нет (у живого игрока его тоже нет), в воздухе — доворот к
         // следующей горке, как в "aim".
         bool hold = SteerMode == "hold";
-        bool lean = SteerMode == "lean" || SteerMode == "airjump";
+        bool lean = SteerMode == "lean" || SteerMode == "airjump" || SteerMode == "jumper" || SteerMode == "nojump";
         // "airjump" — как lean, плюс один прыжок в воздухе через 0.5 с полёта;
         // в события пишется vy до прыжка и через 0.3 с (капсула и таз куклы).
         // Прыжок держится, пока шаг физики его не заберёт (как защёлка InputController):
@@ -323,6 +354,22 @@ public class AgentCornerProbe : MonoBehaviour
             {
                 _events?.WriteLine($"t={_t:F3} AIRJUMP_AFTER vy={(_rb != null ? _rb.linearVelocity.y : 0f):F2} hipsDy={HipsY() - _airJumpHipsY:F2}");
                 _airJumpCheckAt = -1f;
+            }
+        }
+        // "jumper" — как lean, плюс прыжок с последних 3 м каждой горки: проверка, что
+        // с прыжком перелёт на следующую горку получается (а в "lean" — нет).
+        if (SteerMode == "jumper" && _view.IsOnSlide && !_jumpPending && _view.CurrentSlide != null)
+        {
+            var frames = _view.CurrentSlide.RideFrames;
+            float total = 0f;
+            for (int i = 1; i < frames.Count; i++)
+                total += Vector3.Distance(frames[i - 1].Position, frames[i].Position);
+            // Одно нажатие на горку: второе сразу ушло бы в воздушный прыжок.
+            if (total - _view.RidePathDistance < 3f && _jumpedFrom != _view.CurrentSlide)
+            {
+                _jumpedFrom = _view.CurrentSlide;
+                _jumpPending = true;
+                _events?.WriteLine($"t={_t:F3} JUMP v={_view.RideSpeed:F1} left={total - _view.RidePathDistance:F1}");
             }
         }
         float leanTarget = 0f;
@@ -459,6 +506,16 @@ public class AgentCornerProbe : MonoBehaviour
                .Append(contain.ToString("F2", ci)).Append(';').Append(suppress.ToString("F2", ci)).Append(';')
                .Append(_view.CornerDanger.ToString("F2", ci)); // опасность ближайшего поворота (подкраска скорости в HUD)
             _csv.WriteLine(_sb.ToString());
+            // Звук езды: громкости воды и ветра раз в секунду.
+            if (_t >= _nextAudioLog)
+            {
+                _nextAudioLog = _t + 1f;
+                _events.Write($"t={_t:F1} AUDIO riding={(riding ? 1 : 0)} v={vel.magnitude:F0}");
+                foreach (var source in FindObjectsByType<AudioSource>(FindObjectsSortMode.None))
+                    if (source.GetComponentInParent<RideAudio>() != null)
+                        _events.Write($" {source.name}={source.volume:F2}{(source.isPlaying ? "*" : "")}");
+                _events.WriteLine();
+            }
 
             // Переходы езда↔полёт — главные события новой модели.
             if (_prevValid && riding != _prevRiding)

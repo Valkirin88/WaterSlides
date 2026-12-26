@@ -155,11 +155,13 @@ public static class AgentTestBridge
             // Выполнить пункт меню редактора (например, "Water Slides/Setup Endless Environment")
             // и сохранить открытые сцены.
             case "menu":
-                if (Application.isPlaying || string.IsNullOrEmpty(cmd.menuPath))
+                if (string.IsNullOrEmpty(cmd.menuPath))
                     break;
                 bool ok = EditorApplication.ExecuteMenuItem(cmd.menuPath);
                 File.WriteAllText(Path.Combine(Dir, "menu_result.txt"), ok ? "ok" : "not found: " + cmd.menuPath);
-                UnityEditor.SceneManagement.EditorSceneManager.SaveOpenScenes();
+                // В Play Mode пункт меню только читает (анализ прыжков) — сцены не сохраняются.
+                if (!Application.isPlaying)
+                    UnityEditor.SceneManagement.EditorSceneManager.SaveOpenScenes();
                 break;
 
             // Снимок Game view через delay секунд (в Play Mode) в AgentBridge/<file>.

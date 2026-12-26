@@ -117,7 +117,11 @@ public class PlayerController
         Vector3 velocity = rb.linearVelocity;
         float lateral = Vector3.Dot(velocity, right);
 
-        if (Mathf.Abs(turnAxis) > 0.01f)
+        if (_playerView.IsCrestHop)
+        {
+            _playerView.GuideHop(input.HasLateralTarget ? input.LateralTarget : turnAxis);
+        }
+        else if (Mathf.Abs(turnAxis) > 0.01f)
         {
             // Through the view, not rb.AddForce: the acceleration must reach the flight
             // ragdoll's bones too, or the visible body lags the capsule.
