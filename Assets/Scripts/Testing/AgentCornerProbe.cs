@@ -57,6 +57,64 @@ public class AgentCornerProbe : MonoBehaviour
     bool _prevRiding;
     int _eventCount;
     float _nextAudioLog;
+    float _nextHopAt = 3f, _airJumpAt = -1f;
+    int _hopCount;
+
+    // "drops" — стенд посадки: тело раз за разом бросают на жёлоб текущей горки в
+    // состояниях «сразу после прыжка» (jump), «после вылета за борт» (flyout) и
+    // «обычное падение» (free). Итог по каждому — сел / пролетел / не долетел.
+    static readonly string[] DropCases = { "free", "jump", "flyout" };
+    readonly int[,] _dropStats = new int[3, 3];
+    WaterSlides.WaterSlideGenerator _dropSlide;
+    int _dropIndex = -1;
+    float _dropUntil;
+    bool _dropLanded, _dropPierced;
+
+    void TickDrops()
+    {
+        const BindingFlags F = BindingFlags.NonPublic | BindingFlags.Instance;
+        if (_dropSlide == null)
+        {
+            if (!_view.IsOnSlide)
+                return;
+            _dropSlide = _view.CurrentSlide;
+            Time.timeScale = 3f;
+        }
+        if (_dropIndex >= 0)
+        {
+            _dropLanded |= _view.IsOnSlide && !_dropPierced;
+            if (_t < _dropUntil && !_dropLanded && !_dropPierced)
+                return;
+            _dropStats[_dropIndex % 3, _dropLanded ? 0 : _dropPierced ? 1 : 2]++;
+        }
+
+        _dropIndex++;
+        _dropLanded = _dropPierced = false;
+        _dropUntil = _t + 0.55f;
+        int kind = _dropIndex % 3, n = _dropIndex / 3;
+        var frames = _dropSlide.RideFrames;
+        var frame = frames[(int)((0.05f + 0.85f * (n * 0.618f % 1f)) * (frames.Count - 1))];
+        float along = 14f + n % 3 * 6f, into = 6f + n % 4 * 6f;
+        Vector3 up = frame.Up.normalized, fwd = frame.Forward.normalized;
+        Vector3 velocity = fwd * along - up * into;
+        var type = typeof(PlayerView);
+        _rb.rotation = Quaternion.LookRotation(fwd, up);
+        Vector3 floor = frame.Position - up * _dropSlide.FlumeDepth;
+        Vector3 start = floor + up * (0.5f + into * 0.12f) - fwd * (along * 0.12f);
+        _rb.position = start - _rb.rotation * _rb.centerOfMass;
+        type.GetField("_guideSuppressTimer", F).SetValue(_view, 0f);
+        type.GetMethod("RestoreIgnoredSlideCollision", F).Invoke(_view, null);
+        type.GetField("_currentSlide", F).SetValue(_view, _dropSlide);
+        type.GetField("_crestHopTimer", F).SetValue(_view, 0f);
+        type.GetField("_timeSinceSlideContact", F).SetValue(_view, 0.4f);
+        type.GetField("_hasLastSweepCenter", F).SetValue(_view, false);
+        if (kind == 2)
+            type.GetMethod("IgnoreSlideCollision", F).Invoke(_view, new object[] { _dropSlide, 0.8f });
+        type.GetMethod("DetachFromSlide", F).Invoke(_view, new object[] { velocity, kind == 0 ? 0f : kind == 1 ? 0.4f : 0.8f });
+        _prevValid = false;
+    }
+    Vector3 _prevCenter;
+    readonly RaycastHit[] _pierceHits = new RaycastHit[16];
     WaterSlides.WaterSlideGenerator _jumpedFrom;
     readonly StringBuilder _sb = new();
 
@@ -79,6 +137,7 @@ public class AgentCornerProbe : MonoBehaviour
     {
         try
         {
+            BackupProgress();
             _view = FindFirstObjectByType<PlayerView>();
             var entry = FindFirstObjectByType<EntryPoint>();
             if (_view == null || entry == null)
@@ -112,6 +171,8 @@ public class AgentCornerProbe : MonoBehaviour
             LastCsvPath = Path.Combine(OutputDir, $"run_{stamp}.csv");
             _csv = new StreamWriter(LastCsvPath, false, Encoding.UTF8);
             _events = new StreamWriter(Path.Combine(OutputDir, $"run_{stamp}_events.txt"), false, Encoding.UTF8);
+            if (SteerMode == "rebuild" || SteerMode == "gaps" || SteerMode == "gaps2" || SteerMode == "airsteer")
+                StartCoroutine(MoveStart());
             _csv.WriteLine("t;px;py;pz;speed;vx;vy;vz;dv;posSnap;riding;rideSpeed;lateral;latVel;pathS;curv;steer;tSince;contain;suppress;danger");
             _events.WriteLine($"# Тест-заезд (путевая модель): steer={SteerMode}, duration={Duration}");
         }
@@ -119,6 +180,195 @@ public class AgentCornerProbe : MonoBehaviour
         {
             Fail(e.ToString());
         }
+    }
+
+    // Прогресс трассы (стартовая горка, лучшая) общий с игрой пользователя: после
+    // заезда возвращается таким, каким был до него.
+    static readonly string[] ProgressInts = { "Seed", "Index", "Best" };
+    static readonly string[] ProgressFloats = { "CX", "CY", "CZ", "EX", "EY", "EZ", "Catch" };
+    readonly Dictionary<string, float> _savedFloats = new();
+    readonly Dictionary<string, int> _savedInts = new();
+    string _progressKey;
+    bool _progressSaved;
+
+    void BackupProgress()
+    {
+        _progressKey = "WaterSlides.Course." + UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + ".";
+        foreach (var n in ProgressInts)
+            if (PlayerPrefs.HasKey(_progressKey + n)) _savedInts[n] = PlayerPrefs.GetInt(_progressKey + n);
+        foreach (var n in ProgressFloats)
+            if (PlayerPrefs.HasKey(_progressKey + n)) _savedFloats[n] = PlayerPrefs.GetFloat(_progressKey + n);
+        _progressSaved = true;
+    }
+
+    void RestoreProgress()
+    {
+        if (!_progressSaved)
+            return;
+        foreach (var n in ProgressInts)
+            if (_savedInts.TryGetValue(n, out int v)) PlayerPrefs.SetInt(_progressKey + n, v); else PlayerPrefs.DeleteKey(_progressKey + n);
+        foreach (var n in ProgressFloats)
+            if (_savedFloats.TryGetValue(n, out float v)) PlayerPrefs.SetFloat(_progressKey + n, v); else PlayerPrefs.DeleteKey(_progressKey + n);
+        PlayerPrefs.Save();
+    }
+
+    // "rebuild" — после правки генератора: трасса того же зерна строится заново с первой
+    // горки, старт остаётся на горке с тем же номером, но в новом месте. Заодно пишет
+    // отчёт о прыжках (jump_report.txt) по всем построенным горкам.
+
+    System.Collections.IEnumerator MoveStart()
+    {
+        const BindingFlags F = BindingFlags.NonPublic | BindingFlags.Instance;
+        var course = FindFirstObjectByType<WaterSlides.WaterSlideCourse>();
+        while (course.IsGenerating)
+            yield return null;
+        int savedIndex = _savedInts["Index"];
+        var origin = course.transform.position + Vector3.up * 25f;
+        PlayerPrefs.SetInt(_progressKey + "Index", 0);
+        foreach (var n in ProgressFloats)
+            PlayerPrefs.SetFloat(_progressKey + n, n == "CX" ? origin.x : n == "CY" ? origin.y : n == "CZ" ? origin.z : 0f);
+        course.SlideCount = Mathf.Max(savedIndex + 1, 16);
+        var type = typeof(WaterSlides.WaterSlideCourse);
+        yield return course.StartCoroutine((System.Collections.IEnumerator)type.GetMethod("BuildFreshCourseRoutine", F).Invoke(course, null));
+
+        var states = (System.Collections.IDictionary)type.GetField("_startStates", F).GetValue(course);
+        Vector3 Pos(object s) => (Vector3)s.GetType().GetField("CursorPos").GetValue(s);
+        var saved = new Vector3(_savedFloats["CX"], _savedFloats["CY"], _savedFloats["CZ"]);
+        float miss = Vector3.Distance(Pos(states[savedIndex]), saved);
+        string report = $"зерно {_savedInts["Seed"]}: горка {savedIndex + 1} сдвинулась на {miss:F4} м";
+        {
+            object state = states[savedIndex];
+            var dir = (Vector3)state.GetType().GetField("EntryDir").GetValue(state);
+            var pos = Pos(state);
+            _savedFloats["CX"] = pos.x; _savedFloats["CY"] = pos.y; _savedFloats["CZ"] = pos.z;
+            _savedFloats["EX"] = dir.x; _savedFloats["EY"] = dir.y; _savedFloats["EZ"] = dir.z;
+            _savedFloats["Catch"] = (float)state.GetType().GetField("CatchLength").GetValue(state);
+            report += $"; старт в {pos}";
+        }
+        File.WriteAllText(Path.Combine(OutputDir, "rebuild_result.txt"), report);
+        Type.GetType("WaterSlideJumpAnalysis, Assembly-CSharp-Editor")?.GetMethod("Analyze")?.Invoke(null, null);
+        if (SteerMode == "gaps" || SteerMode == "gaps2")
+            yield return JumpEveryGap(course, SteerMode == "gaps2");
+        if (SteerMode == "airsteer")
+            yield return SteerEveryExit(course);
+        FinishRun("трасса перестроена");
+    }
+
+    // "airsteer" — руль сразу после отрыва в конце каждой горки: в езде палец в центре,
+    // в воздухе у правого края. Пишет боковую скорость через 0.15 и 0.4 с (строки AIRSTEER).
+    bool _steerReleased;
+    System.Collections.IEnumerator SteerEveryExit(WaterSlides.WaterSlideCourse course)
+    {
+        const BindingFlags F = BindingFlags.NonPublic | BindingFlags.Instance;
+        course.SlideCount = 5;
+        Time.timeScale = 2f;
+        var slides = new List<WaterSlides.WaterSlideGenerator>(course.Slides);
+        for (int n = 0; n < (slides.Count - 1) * 3 && !Finished; n++)
+        {
+            var from = slides[n / 3];
+            if (from == null)
+                continue;
+            var frames = from.RideFrames;
+            int i = frames.Count - 1;
+            for (float left = 12f; i > 0 && left > 0f; i--)
+                left -= Vector3.Distance(frames[i].Position, frames[i - 1].Position);
+            float speed = 16f + n % 3 * 7f;
+            yield return new WaitForFixedUpdate();
+            _rb.rotation = Quaternion.LookRotation(frames[i].Forward, frames[i].Up);
+            _rb.position = frames[i].Position + frames[i].Up * (0.4f - from.FlumeDepth) - _rb.rotation * _rb.centerOfMass;
+            _rb.linearVelocity = frames[i].Forward * speed;
+            typeof(PlayerView).GetField("_hasLastSweepCenter", F).SetValue(_view, false);
+            typeof(PlayerView).GetMethod("AttachToSlide", F).Invoke(_view, new object[] { from });
+            float until = _t + 2f, air = 0f, early = 0f, held = 0f;
+            _steerReleased = false;
+            bool hop = false, done = false;
+            float left0 = 0f;
+            while (!done && _t < until && !Finished)
+            {
+                yield return new WaitForFixedUpdate();
+                if (_view.IsOnSlide)
+                {
+                    air = 0f;
+                    continue;
+                }
+                if (air == 0f)
+                {
+                    hop = _view.IsCrestHop;
+                    left0 = Vector3.Dot(frames[^1].Position - _rb.worldCenterOfMass, frames[^1].Forward);
+                }
+                air += Time.fixedDeltaTime;
+                float side = Vector3.Dot(_rb.linearVelocity, Vector3.Cross(Vector3.up, _view.FlightHeading).normalized);
+                if (early == 0f && air >= 0.15f)
+                    early = side;
+                if (held == 0f && air >= 0.4f)
+                {
+                    held = side;
+                    _steerReleased = true; // отпустили: боковая скорость должна остаться
+                }
+                done = air >= 0.7f;
+                if (done)
+                    _events.WriteLine($"AIRSTEER {n / 3 + 1} v={speed:F0}: до края {left0:F1} м, подскок={(hop ? 1 : 0)}, вбок {early:F1} → {held:F1}, отпущен → {side:F1} м/с");
+            }
+        }
+        Time.timeScale = 1f;
+    }
+
+    // "gaps" — перелёт с каждой горки на следующую: тело ставится за 10 м до края,
+    // дальше едет и прыгает как "jumper". Итог — строки GAP. "gaps2" — как игрок по
+    // прицелу: на спаде дуги, если прогноз мимо следующей горки, второй прыжок.
+    System.Collections.IEnumerator JumpEveryGap(WaterSlides.WaterSlideCourse course, bool secondJump)
+    {
+        const BindingFlags F = BindingFlags.NonPublic | BindingFlags.Instance;
+        course.SlideCount = 5;
+        SteerMode = "jumper";
+        Time.timeScale = 2f;
+        var slides = new List<WaterSlides.WaterSlideGenerator>(course.Slides);
+        // Каждый перелёт — на двух скоростях; первая проба разогревочная.
+        for (int n = -1; n < (slides.Count - 1) * 2 && !Finished; n++)
+        {
+            int k = Mathf.Max(n, 0) / 2;
+            var from = slides[k];
+            var to = slides[k + 1];
+            if (from == null || to == null)
+            {
+                _events.WriteLine($"GAP {k + 1}->{k + 2}: горка уже удалена");
+                continue;
+            }
+            var frames = from.RideFrames;
+            int i = frames.Count - 1;
+            for (float left = 10f; i > 0 && left > 0f; i--)
+                left -= Vector3.Distance(frames[i].Position, frames[i - 1].Position);
+            float speed = n % 2 == 0 ? 16f : 22f;
+            yield return new WaitForFixedUpdate();
+            _rb.rotation = Quaternion.LookRotation(frames[i].Forward, frames[i].Up);
+            _rb.position = frames[i].Position + frames[i].Up * (0.4f - from.FlumeDepth) - _rb.rotation * _rb.centerOfMass;
+            _rb.linearVelocity = frames[i].Forward * speed;
+            typeof(PlayerView).GetField("_hasLastSweepCenter", F).SetValue(_view, false);
+            typeof(PlayerView).GetMethod("AttachToSlide", F).Invoke(_view, new object[] { from });
+            _jumpedFrom = null;
+            _jumpPending = false;
+            float until = _t + 4f;
+            bool landed = false;
+            string pass = "";
+            bool saved = false;
+            var entry = to.RideFrames[0];
+            while (!landed && _t < until && !Finished)
+            {
+                yield return new WaitForFixedUpdate();
+                landed = _view.IsOnSlide && _view.CurrentSlide == to;
+                if (secondJump && !saved && !_view.IsOnSlide && _jumpedFrom == from && _rb.linearVelocity.y < -2f
+                    && !(_view.TryPredictLanding(3f, out _, out _, out var aim) && aim == to))
+                {
+                    saved = true;
+                    _jumpPending = true;
+                }
+                Vector3 rel = _rb.worldCenterOfMass - entry.Position;
+                if (pass == "" && Vector3.Dot(rel, Vector3.ProjectOnPlane(entry.Forward, Vector3.up)) > 0f)
+                    pass = $"над дном края {Vector3.Dot(rel, entry.Up) + to.FlumeDepth:F1}, вбок {Vector3.Dot(rel, Vector3.Cross(entry.Up, entry.Forward).normalized):F1} из {to.RideHalfWidth:F1}";
+            }
+            _events.WriteLine($"GAP {k + 1}->{k + 2} v={speed:F0} перепад={frames[^1].Position.y - to.RideFrames[0].Position.y:F1}: {(landed ? $"сел, s={_view.RidePathDistance:F0}" : "НЕ ДОЛЕТЕЛ")}{(saved ? " (второй прыжок)" : "")} | {pass}");
+        }
+        Time.timeScale = 1f;
     }
 
     void Fail(string message)
@@ -146,7 +396,7 @@ public class AgentCornerProbe : MonoBehaviour
         // "aim" — на горке руль свободен, в воздухе стрейф доворачивает к ближайшей
         // точке СЛЕДУЮЩЕЙ горки (имитация игрока, который целится в приземление):
         // проверка бесконечной трассы, где без доворота прыжок законно промахивается.
-        if (SteerMode == "aim" || SteerMode == "drive" || SteerMode == "hold" || SteerMode == "lean")
+        if (SteerMode == "aim" || SteerMode == "drive" || SteerMode == "hold" || SteerMode == "lean" || SteerMode == "hopjump")
             return _view != null && !_view.IsOnSlide ? AimAtNextSlide() : 0f;
 
         if ((SteerMode == "jumper" || SteerMode == "nojump") && _view != null)
@@ -309,7 +559,7 @@ public class AgentCornerProbe : MonoBehaviour
         bool braking = (SteerMode == "brake" && _t >= 8f && _t < 16f)
             || (SteerMode == "drive" && NeedsBrakeAhead(speed))
             // Внимательный игрок тормозит, когда шкала скорости краснеет.
-            || ((SteerMode == "jumper" || SteerMode == "nojump") && (_view.CornerDanger > 0.9f || (_view.IsOnSlide && speed > 26f)));
+            || ((SteerMode == "jumper" || SteerMode == "nojump" || SteerMode == "hopjump") && (_view.CornerDanger > 0.9f || (_view.IsOnSlide && speed > 26f)));
         // "gas" — W зажат ПОСТОЯННО (без потолка 15): проверка выноса по инерции
         // на полном газу, когда регулятор поворотов отключён зажатым газом.
         bool fullGas = SteerMode == "gas";
@@ -322,14 +572,14 @@ public class AgentCornerProbe : MonoBehaviour
         // (по сглаженной кривизне пути): проверка, что с рулём держится. В обоих
         // режимах газа нет (у живого игрока его тоже нет), в воздухе — доворот к
         // следующей горке, как в "aim".
-        bool hold = SteerMode == "hold";
-        bool lean = SteerMode == "lean" || SteerMode == "airjump" || SteerMode == "jumper" || SteerMode == "nojump";
+        bool hold = SteerMode == "hold" || SteerMode == "drops" || SteerMode == "airsteer";
+        bool lean = SteerMode == "lean" || SteerMode == "flysteer" || SteerMode == "airjump" || SteerMode == "jumper" || SteerMode == "nojump" || SteerMode == "hopjump";
         // "airjump" — как lean, плюс один прыжок в воздухе через 0.5 с полёта;
         // в события пишется vy до прыжка и через 0.3 с (капсула и таз куклы).
         // Прыжок держится, пока шаг физики его не заберёт (как защёлка InputController):
         // нажатие на один кадр Update терялось, если в этот кадр не было FixedUpdate.
-        if (_jumpPending && _jumpSent && !((InputController.State)_inputCurrentProp.GetValue(_inputController)).JumpPressed)
-            _jumpPending = false;
+        if (_jumpSent)
+            _jumpPending = _jumpSent = false;
         bool jumpNow = false;
         if (SteerMode == "airjump")
         {
@@ -358,6 +608,8 @@ public class AgentCornerProbe : MonoBehaviour
         }
         // "jumper" — как lean, плюс прыжок с последних 3 м каждой горки: проверка, что
         // с прыжком перелёт на следующую горку получается (а в "lean" — нет).
+        if (!_view.HasSlideContactSinceSpawn)
+            _jumpedFrom = null;
         if (SteerMode == "jumper" && _view.IsOnSlide && !_jumpPending && _view.CurrentSlide != null)
         {
             var frames = _view.CurrentSlide.RideFrames;
@@ -365,11 +617,35 @@ public class AgentCornerProbe : MonoBehaviour
             for (int i = 1; i < frames.Count; i++)
                 total += Vector3.Distance(frames[i - 1].Position, frames[i].Position);
             // Одно нажатие на горку: второе сразу ушло бы в воздушный прыжок.
-            if (total - _view.RidePathDistance < 3f && _jumpedFrom != _view.CurrentSlide)
+            if (total - _view.RidePathDistance < 5f && _jumpedFrom != _view.CurrentSlide)
             {
                 _jumpedFrom = _view.CurrentSlide;
                 _jumpPending = true;
                 _events?.WriteLine($"t={_t:F3} JUMP v={_view.RideSpeed:F1} left={total - _view.RidePathDistance:F1}");
+            }
+        }
+        // "hopjump" — прыжки посреди горки с посадкой на неё же; каждый второй — со
+        // вторым прыжком в воздухе у самой поверхности. Ловит пролёты (PIERCE).
+        if (SteerMode == "hopjump" && !_jumpPending)
+        {
+            if (_view.IsOnSlide)
+            {
+                if (_airJumpAt > 0f)
+                    _airJumpAt = -1f;
+                if (_t >= _nextHopAt)
+                {
+                    _jumpPending = true;
+                    _hopCount++;
+                    _nextHopAt = _t + 1.6f;
+                    _airJumpAt = _hopCount % 2 == 0 ? _t + 0.45f + 0.1f * (_hopCount / 2 % 4) : -1f;
+                    _events?.WriteLine($"t={_t:F3} HOP #{_hopCount} v={_view.RideSpeed:F1} s={_view.RidePathDistance:F0}");
+                }
+            }
+            else if (_airJumpAt > 0f && _t >= _airJumpAt)
+            {
+                _airJumpAt = -1f;
+                _jumpPending = true;
+                _events?.WriteLine($"t={_t:F3} HOP_AIRJUMP vy={_rb.linearVelocity.y:F1}");
             }
         }
         float leanTarget = 0f;
@@ -378,18 +654,59 @@ public class AgentCornerProbe : MonoBehaviour
             float k = (float)_fCurvature.GetValue(_view);
             leanTarget = Mathf.Abs(k) > 0.01f ? Mathf.Sign(k) : 0f;
         }
+        // "flysteer" — как lean, но в воздухе палец у правого края: руль после вылета за борт.
+        bool airSteer = !_steerReleased && (SteerMode == "airsteer" || SteerMode == "flysteer") && !_view.IsOnSlide && _view.HasSlideContactSinceSpawn;
         bool finger = slider || hold || lean;
-        float fingerTarget = slider ? sliderTarget : leanTarget;
+        float fingerTarget = airSteer ? 1f : slider ? sliderTarget : leanTarget;
         var state = new InputController.State
         {
-            TurnAxis = SteerMode == "brake" ? 0f : (slider ? sliderTarget : CurrentTurnAxis()),
+            TurnAxis = airSteer ? 1f : SteerMode == "brake" ? 0f : (slider ? sliderTarget : CurrentTurnAxis()),
             ThrottleAxis = braking ? -1f : (hold || lean ? 0f : (fullGas || speed < 15f ? 1f : 0f)),
-            JumpPressed = _jumpPending,
+            JumpPressed = _jumpPending || ((InputController.State)_inputCurrentProp.GetValue(_inputController)).JumpPressed,
             LateralTarget = fingerTarget,
             HasLateralTarget = finger
         };
         _inputCurrentProp.SetValue(_inputController, state);
+        // Через защёлку самого InputController: без неё нажатие терялось, когда в кадр
+        // не попадал шаг физики, — выглядело как недолёт.
+        if (_jumpPending)
+            typeof(InputController).GetField("_jumpLatched", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(_inputController, true);
         _jumpSent = _jumpPending;
+    }
+
+    // Покадровая запись камеры и тела (run_*_frames.csv) — для замера плавности.
+    StreamWriter _frames;
+    static readonly string[] CamFieldNames = { "_followPoint", "_centerBias", "_extraPitch", "_occlusionDistance", "_rimLift", "_shakeStrength" };
+    readonly FieldInfo[] _camFields = new FieldInfo[CamFieldNames.Length];
+    PlayerCamera _playerCamera;
+
+    void LogFrame()
+    {
+        if (_playerCamera == null && (_playerCamera = _camera.GetComponent<PlayerCamera>()) == null)
+            return;
+        var ci = CultureInfo.InvariantCulture;
+        if (_frames == null)
+        {
+            _frames = new StreamWriter(LastCsvPath.Replace(".csv", "_frames.csv"), false, Encoding.UTF8);
+            _frames.WriteLine("t;dt;riding;hop;cx;cy;cz;cpitch;cyaw;croll;bx;by;bz;qx;qy;qz;qw;speed;fx;fy;fz;biasx;biasy;biasz;extra;occ;rim;shake;fov;s;lat");
+            for (int i = 0; i < CamFieldNames.Length; i++)
+                _camFields[i] = typeof(PlayerCamera).GetField(CamFieldNames[i], BindingFlags.NonPublic | BindingFlags.Instance);
+        }
+        var c = _camera.transform;
+        Vector3 e = c.eulerAngles, b = _view.BodyCenter;
+        Quaternion q = _view.MovementTransform.rotation;
+        _sb.Clear();
+        void N(float v) => _sb.Append(v.ToString("F6", ci)).Append(';');
+        void V(Vector3 v) { N(v.x); N(v.y); N(v.z); }
+        N(Time.time); N(Time.deltaTime); N(_view.IsOnSlide ? 1 : 0); N(_view.IsAirborneHopNearSlide ? 1 : 0);
+        V(c.position); V(e); V(b); N(q.x); N(q.y); N(q.z); N(q.w); N(_rb.linearVelocity.magnitude);
+        for (int i = 0; i < _camFields.Length; i++)
+        {
+            object v = _camFields[i]?.GetValue(_playerCamera);
+            if (v is Vector3 vec) V(vec); else N(v is float x ? x : 0f);
+        }
+        N(_camera.fieldOfView); N(_view.RidePathDistance); N(_view.RideLateral);
+        _frames.WriteLine(_sb.ToString());
     }
 
     // Камера двигается в LateUpdate — здесь же меряем её высоту над плоскостью
@@ -405,6 +722,8 @@ public class AgentCornerProbe : MonoBehaviour
             if (_camera == null)
                 return;
         }
+
+        LogFrame();
 
         bool hasRim = _view.TryGetFlumeRimPlane(out Vector3 rimPoint, out Vector3 rimUp);
         if (hasRim)
@@ -510,7 +829,7 @@ public class AgentCornerProbe : MonoBehaviour
             if (_t >= _nextAudioLog)
             {
                 _nextAudioLog = _t + 1f;
-                _events.Write($"t={_t:F1} AUDIO riding={(riding ? 1 : 0)} v={vel.magnitude:F0}");
+                _events.Write($"t={_t:F1} AUDIO riding={(riding ? 1 : 0)} ragdoll={(_view.GetComponent<PlayerFlightRagdoll>() is { IsActive: true } ? 1 : 0)} v={vel.magnitude:F0}");
                 foreach (var source in FindObjectsByType<AudioSource>(FindObjectsSortMode.None))
                     if (source.GetComponentInParent<RideAudio>() != null)
                         _events.Write($" {source.name}={source.volume:F2}{(source.isPlaying ? "*" : "")}");
@@ -525,6 +844,30 @@ public class AgentCornerProbe : MonoBehaviour
                     : $"t={_t:F3} DETACH v={vel.magnitude:F1} lat={lateral:F2} latVel={latVel:F2} pathS={pathS:F1} sup={suppress:F2}");
                 _eventCount++;
             }
+
+            // Пролёт сквозь горку: центр тела за шаг пересёк поверхность жёлоба с
+            // посадочной стороны и остался в полёте.
+            Vector3 bodyCenter = _rb.worldCenterOfMass;
+            if (_prevValid && !riding && !_prevRiding)
+            {
+                Vector3 move = bodyCenter - _prevCenter;
+                int hits = move.magnitude < 3f
+                    ? Physics.RaycastNonAlloc(_prevCenter, move.normalized, _pierceHits, move.magnitude, ~0, QueryTriggerInteraction.Ignore) : 0;
+                for (int i = 0; i < hits; i++)
+                {
+                    var slide = _pierceHits[i].collider.GetComponentInParent<WaterSlides.WaterSlideGenerator>();
+                    if (slide == null)
+                        continue;
+                    _events.WriteLine($"t={_t:F3} PIERCE own={(slide == _view.CurrentSlide ? 1 : 0)} tSince={tSince:F2} sup={suppress:F2} n={_pierceHits[i].normal} v={vel}");
+                    _eventCount++;
+                    if (slide == _dropSlide && !_dropPierced)
+                    {
+                        _dropPierced = true;
+                        _events.WriteLine($"  DROP #{_dropIndex} {DropCases[_dropIndex % 3]} пролетел");
+                    }
+                }
+            }
+            _prevCenter = bodyCenter;
 
             // Пинки/телепорты в ЕЗДЕ не считаем: ведение по пути задаёт скорость
             // напрямую (dv штатно большой на пристёгивании и в крутых поворотах).
@@ -544,6 +887,8 @@ public class AgentCornerProbe : MonoBehaviour
             _prevPos = pos;
             _prevRiding = riding;
             _prevValid = true;
+            if (SteerMode == "drops")
+                TickDrops();
         }
         catch (Exception e)
         {
@@ -553,7 +898,15 @@ public class AgentCornerProbe : MonoBehaviour
 
     void FinishRun(string reason)
     {
+        if (SteerMode == "drops")
+        {
+            Time.timeScale = 1f;
+            for (int k = 0; k < 3; k++)
+                _events?.WriteLine($"DROPS {DropCases[k]}: сел {_dropStats[k, 0]}, пролетел {_dropStats[k, 1]}, без касания {_dropStats[k, 2]}");
+        }
         _events?.WriteLine($"# Конец ({reason}), событий: {_eventCount}");
+        _frames?.Dispose();
+        _frames = null;
         _csv?.Flush();
         _csv?.Dispose();
         _events?.Flush();
@@ -568,5 +921,6 @@ public class AgentCornerProbe : MonoBehaviour
     {
         if (!Finished)
             FinishRun("прервано");
+        RestoreProgress();
     }
 }

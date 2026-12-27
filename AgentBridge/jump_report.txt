@@ -1,22 +1,77 @@
-g=19,6 jump=9,0 slides=5
-#0->1 Slide_3_Open_Rounded exitPitch=14,4° gap=16,9m drop=-1,9m half=1,22 glass=False
+g=19,6 jump=9,0 slides=16
+#0->1 Slide_1_Open_Rounded rise=-6,0m exitPitch=-14,3° gap=16,1m drop=6,0m half=1,19 glass=True
    no-jump: UUUUUUUUUUUUUUU
-   jump   : UUUUUSOUUUUSSOO
-   air jump 0.3 s: USSSSSSSSSSSSSS
-   jump + assist : USSSSSSSSSSSSSS
-#1->2 Slide_4_Open_Rounded exitPitch=-14,8° gap=16,9m drop=7,2m half=1,19 glass=False
+   jump   : UUUUUSSSSSSOOOO
+   air jump 0.3 s: CSSSSSSSSSSSSSS
+   jump + assist : CSSSSSSSSSSSSSS
+#1->2 Slide_2_Open_Rounded rise=-0,3m exitPitch=21,3° gap=18,7m drop=0,3m half=1,24 glass=False
+   no-jump: UUUUUUUUUSSSUUU
+   jump   : UUUUSSSSUUUUUSO
+   air jump 0.3 s: CCSSSSSSSCCCCCS
+   jump + assist : CCSSSSSSSSCCCCS
+#2->3 Slide_3_Open_Rounded rise=-0,3m exitPitch=13,0° gap=15,6m drop=0,3m half=1,17 glass=False
+   no-jump: UUUUUUUUUOSUUUU
+   jump   : UUUUSOOOOOUUOOO
+   air jump 0.3 s: SSSSSSSSSSSSSSS
+   jump + assist : SSSSSSSSSSSSSSS
+#3->4 Slide_4_Open_Rounded rise=-9,5m exitPitch=-25,0° gap=15,5m drop=9,5m half=1,13 glass=False
    no-jump: UUUUUUUUUUUUUSS
-   jump   : UUUUUSSSSSSSSSO
-   air jump 0.3 s: CCCSSSCCCCCCCCC
-   jump + assist : CCCCCSSSSSSSSSS
-#2->3 Slide_5_Open_Rounded exitPitch=-17,4° gap=15,2m drop=6,1m half=1,24 glass=False
+   jump   : UUUUUSSSSSSSSSS
+   air jump 0.3 s: CSSSSCCCCCCCCCC
+   jump + assist : CCCSSSSSSSSSSSS
+#4->5 Slide_5_Open_Rounded rise=-0,3m exitPitch=21,8° gap=19,1m drop=0,3m half=1,24 glass=True
+   no-jump: UUUUUUUUUSSSSOO
+   jump   : UUUUSSSSSOOOOOO
+   air jump 0.3 s: CCCSSSSSSCCCCSS
+   jump + assist : CCCSSSSSSSCCCCS
+#5->6 Slide_6_Open_Rounded rise=-10,1m exitPitch=-25,0° gap=16,2m drop=10,1m half=1,11 glass=False
    no-jump: UUUUUUUUUUUUUUU
-   jump   : UUUUUSSSSSSSSUU
-   air jump 0.3 s: CSSSSSCCCCCCSSS
+   jump   : UUUUUSSSSUUOOOO
+   air jump 0.3 s: SSSSSSSSSSSSSSS
+   jump + assist : SSSSSSSSSSSSSOO
+#6->7 Slide_7_Open_Rounded rise=-2,3m exitPitch=-12,8° gap=12,0m drop=2,3m half=1,19 glass=True
+   no-jump: UUUUUUUUUUUUUUU
+   jump   : UUUUSSSSSSSSSSS
+   air jump 0.3 s: CCSSSCCCCCCCSSS
+   jump + assist : CCCSSSSSSSSSSSS
+#7->8 Slide_8_Open_Rounded rise=-2,6m exitPitch=-17,2° gap=10,8m drop=2,6m half=1,17 glass=True
+   no-jump: UUUUUUUUUUUUUUU
+   jump   : UUUUCCSSSSSSSSS
+   air jump 0.3 s: CCCCCCCCCCCCCCC
+   jump + assist : CCCCCCCSSSSSSSS
+#8->9 Slide_9_Open_Rounded rise=-15,4m exitPitch=-47,6° gap=11,7m drop=15,4m half=1,23 glass=False
+   no-jump: UUUUUUUUUUUUCCS
+   jump   : UUUUCSSSSSSSSSS
+   air jump 0.3 s: CCCCCCCCCCSSSSS
+   jump + assist : CCCCCCCSSSSSSSS
+#9->10 Slide_10_Open_Rounded rise=-4,1m exitPitch=-12,4° gap=14,8m drop=4,1m half=1,22 glass=True
+   no-jump: UUUUUUUUUUUUUUU
+   jump   : UUUUUSSSSSSOOOO
+   air jump 0.3 s: CSSSSSSSSSSSSSS
    jump + assist : CCSSSSSSSSSSSSS
-#3->4 Slide_6_Open_Rounded exitPitch=-25,0° gap=14,8m drop=8,7m half=1,19 glass=False
+#10->11 Slide_11_Open_Rounded rise=-0,3m exitPitch=18,3° gap=18,3m drop=0,3m half=1,18 glass=True
+   no-jump: UUUUUUUOUUUUUUU
+   jump   : UUUUOOOUUUUUSSO
+   air jump 0.3 s: SSSSSSSSSSSSSSS
+   jump + assist : SSSSSSSSSSSSSSS
+#11->12 Slide_12_Open_Rounded rise=-9,9m exitPitch=-25,0° gap=15,7m drop=9,9m half=1,19 glass=True
+   no-jump: UUUUUUUUUUUUUCC
+   jump   : UUUUUCCCCCSSSSS
+   air jump 0.3 s: CCCCCCCCCCCCCCC
+   jump + assist : CCCCCCCCCCSSSSS
+#12->13 Slide_13_Open_Rounded rise=-5,6m exitPitch=-25,0° gap=12,2m drop=5,6m half=1,20 glass=True
    no-jump: UUUUUUUUUUUUUUU
    jump   : UUUUUSSSSSSSSSS
-   air jump 0.3 s: CCSSSCCCCCCCCCC
-   jump + assist : CCCSSSSSSSSSSSS
+   air jump 0.3 s: CSSSCCCCCCCSSSS
+   jump + assist : CSSSSSSSSSSSSSS
+#13->14 Slide_14_Open_Rounded rise=-3,7m exitPitch=-15,3° gap=13,0m drop=3,7m half=1,23 glass=False
+   no-jump: UUUUUUUUUUUUUUU
+   jump   : UUUUCSSSSSSSSSS
+   air jump 0.3 s: CCCSSCCCCCCCCCS
+   jump + assist : CCCCCSSSSSSSSSS
+#14->15 Slide_15_Open_Rounded rise=-9,6m exitPitch=-25,0° gap=15,4m drop=9,6m half=1,17 glass=True
+   no-jump: UUUUUUUUUUUUUCC
+   jump   : UUUUUCCCCSSSSSS
+   air jump 0.3 s: CCCCCCCCCCCCCCC
+   jump + assist : CCCCCCCCCSSSSSS
 legend: per speed 6,8..34 m/s: C caught on floor, S caught only with strafe (lateral miss < 4 m), U under (passes below the slide / short), O over (never comes down onto it in reach)

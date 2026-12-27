@@ -53,7 +53,10 @@ public static class WaterSlideJumpAnalysis
             Vector3 entry = framesB[0].Position;
             Vector3 d = entry - end;
             var horiz = new Vector3(d.x, 0f, d.z);
-            sb.AppendLine($"#{i}->{i + 1} {a.name} exitPitch={pitch:0.0}° gap={horiz.magnitude:0.0}m drop={-d.y:0.0}m half={b.RideHalfWidth:0.00} glass={a.GlassTube}");
+            // Верхняя точка следующей горки относительно конца этой: по правилу игры ≤ 0.
+            float rise = float.NegativeInfinity;
+            foreach (var f in framesB) rise = Mathf.Max(rise, f.Position.y - end.y);
+            sb.AppendLine($"#{i}->{i + 1} {a.name} rise={rise:0.0}m exitPitch={pitch:0.0}° gap={horiz.magnitude:0.0}m drop={-d.y:0.0}m half={b.RideHalfWidth:0.00} glass={a.GlassTube}");
 
             var line1 = new StringBuilder("   no-jump: ");
             var line2 = new StringBuilder("   jump   : ");

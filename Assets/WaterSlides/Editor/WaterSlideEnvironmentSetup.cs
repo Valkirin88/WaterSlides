@@ -586,8 +586,8 @@ namespace WaterSlides.Editor
             so.FindProperty("_slideSteerForce").floatValue = 30f;
             // Стрейф в воздухе: после случайного выноса за борт надо успеть вернуться
             // в жёлоб за ~0.6 с полёта.
-            so.FindProperty("_airStrafeAcceleration").floatValue = 45f;
-            so.FindProperty("_maxAirStrafeSpeed").floatValue = 12f;
+            so.FindProperty("_airSteerAcceleration").floatValue = 22f;
+            so.FindProperty("_airSteerMaxSpeed").floatValue = 8f;
             so.ApplyModifiedPropertiesWithoutUndo();
 
             // Спуск на спине ногами вперёд НЕ делается поворотом объекта: «Player» в

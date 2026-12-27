@@ -15,8 +15,12 @@ public class PlayerCamera : MonoBehaviour
     [SerializeField] float _rideLookAhead = 6f;
     [Tooltip("Сглаживание позиции слежения на горке, сек — гасит физическую микротряску тела при контакте, не отставая от реального движения (0 — без сглаживания).")]
     [SerializeField] float _positionSmoothTime = 0.08f;
-    [Tooltip("Сглаживание позиции слежения в ПОЛЁТЕ, сек. В воздухе тело чисто баллистическое (контактной микротряски нет), поэтому сильное сглаживание тут только копит отставание при разгоне падения и усиливает дрожание камеры за быстрой целью — держи малым. 0 — камера жёстко держит интерполированное тело.")]
-    [SerializeField] float _flightPositionSmoothTime = 0.015f;
+    [Tooltip("За сколько секунд в ПОЛЁТЕ рассасывается отставание камеры, накопленное на горке, и толчок от прыжка. Само движение тела камера в полёте повторяет точно, без отставания. Больше — мягче прыжки, меньше — камера быстрее догоняет тело.")]
+    [SerializeField] float _flightSettleTime = 0.3f;
+    [Tooltip("Дополнительное сглаживание ЦЕЛИ поворота и наклона камеры, сек. Убирает рывок, когда цель меняется скачком: прыжок, посадка, начало крутого спуска. 0 — выключить.")]
+    [SerializeField] float _targetSmoothTime = 0.12f;
+    [Tooltip("Сколько секунд после отрыва от горки камера держит наклон, который был на спуске. Короткий прыжок не качает камеру вверх-вниз. 0 — наклон сразу уходит к базовому.")]
+    [SerializeField] float _flightPitchHoldTime = 0.9f;
 
     [Header("Lean")]
     [Tooltip("Крен камеры, градусов, когда тело у самой стенки жёлоба (руль-ползунок): камера наклоняется в сторону стенки, чтобы положение в жёлобе читалось. 0 — без крена.")]
@@ -71,7 +75,16 @@ public class PlayerCamera : MonoBehaviour
     Vector3 _followPoint;
     Vector3 _followVelocity;
     bool _followInitialized;
-    float _activePositionSmoothTime;
+    Vector3 _lastTargetPoint;
+    Vector3 _lastTargetVelocity;
+    Vector3 _followError;         // отставание камеры от тела в полёте
+    Vector3 _followErrorVelocity;
+    bool _followInFlight;
+    float _yawGoal;               // цель поворота после первого сглаживания
+    float _yawGoalVelocity;
+    float _pitchGoal;
+    float _pitchGoalVelocity;
+    float _heldSlopePitch;
     float _occlusionDistance;
     float _occlusionVelocity;
     bool _occlusionInitialized;
@@ -259,45 +272,31 @@ public class PlayerCamera : MonoBehaviour
         {
             _yaw = targetYaw;
             _yawVelocity = 0f;
+            _yawGoal = targetYaw;
+            _yawGoalVelocity = 0f;
             _yawInitialized = true;
         }
         else
         {
-            _yaw = Mathf.SmoothDampAngle(_yaw, targetYaw, ref _yawVelocity, _yawSmoothTime);
+            // Цель меняется скачком (жёлоб впереди ↔ курс тела на прыжке и посадке):
+            // одно сглаживание сразу давало рывок скорости поворота, два — нет.
+            _yawGoal = _targetSmoothTime > 0f
+                ? Mathf.SmoothDampAngle(_yawGoal, targetYaw, ref _yawGoalVelocity, _targetSmoothTime)
+                : targetYaw;
+            _yaw = Mathf.SmoothDampAngle(_yaw, _yawGoal, ref _yawVelocity, _yawSmoothTime);
         }
 
         // Follow a SMOOTHED point, not the raw body position: every physics correction
         // (containment, depenetration, seam bumps) moves the body a few centimetres per
         // step, and a rigidly attached camera turns that into visible screen shake.
         //
-        // But that smoothing is only needed WHILE RIDING. In free flight the body is
-        // purely ballistic and moves perfectly smoothly (interpolated), so the same
-        // 0.08 s only trails behind the accelerating fall and amplifies frame-time jitter
-        // into visible judder. Ease the smooth-time down for flight and back up on
-        // landing — easing the value itself (not switching it) lets SmoothDamp catch up
-        // without a pop at take-off.
-        // Подскок с перегиба — не полёт: сглаживание езды остаётся (иначе за 0.1 с
-        // подскока оно почти выключалось и рывки пристёгивания шли прямо в камеру).
-        float targetSmoothTime = (_targetView != null && !_targetView.IsOnSlide && !_targetView.IsAirborneHopNearSlide)
-            ? _flightPositionSmoothTime
-            : _positionSmoothTime;
-        _activePositionSmoothTime = _followInitialized
-            ? Mathf.MoveTowards(_activePositionSmoothTime, targetSmoothTime, 0.5f * Time.deltaTime)
-            : targetSmoothTime;
-
+        // Подскок с перегиба — не полёт: сглаживание езды остаётся.
+        //
         // Следим за ЦЕНТРОМ тела, не за пивотом у ног: разворот тела на перегибе
         // (нос вниз на 30°) двигал пивот на полметра по дуге — камера дёргалась.
         Vector3 targetPoint = _targetView != null ? _targetView.BodyCenter : _target.position;
-        if (!_followInitialized || _activePositionSmoothTime <= 0f)
-        {
-            _followPoint = targetPoint;
-            _followVelocity = Vector3.zero;
-            _followInitialized = true;
-        }
-        else
-        {
-            _followPoint = Vector3.SmoothDamp(_followPoint, targetPoint, ref _followVelocity, _activePositionSmoothTime);
-        }
+        bool inFlight = _targetView != null && !_targetView.IsOnSlide && !_targetView.IsAirborneHopNearSlide;
+        UpdateFollowPoint(targetPoint, inFlight);
 
         // CENTRE BIAS: while the body rides pressed against a flume wall, a camera
         // hanging straight behind it hangs over/behind that wall — the sight line to
@@ -335,6 +334,10 @@ public class PlayerCamera : MonoBehaviour
         // every frame regardless.
         float neededExtraPitch = Mathf.Max(ResolveSlopeExtraPitch(), ResolveOcclusionExtraPitch());
         neededExtraPitch = Mathf.Max(neededExtraPitch, ResolveRimExtraPitch());
+        _pitchGoal = _targetSmoothTime > 0f
+            ? Mathf.SmoothDamp(_pitchGoal, neededExtraPitch, ref _pitchGoalVelocity, _targetSmoothTime)
+            : neededExtraPitch;
+        neededExtraPitch = _pitchGoal;
         float pitchSmoothTime = neededExtraPitch > _extraPitch ? _occlusionPitchRiseTime : _occlusionPitchRecoverTime;
         _extraPitch = pitchSmoothTime <= 0f
             ? neededExtraPitch
@@ -393,6 +396,63 @@ public class PlayerCamera : MonoBehaviour
 
         transform.SetPositionAndRotation(position, rotation);
         ApplySpeedShake(rotation);
+    }
+
+    // Точка слежения. На горке — сглаженная (гасит микротряску контакта). В полёте тело
+    // баллистическое, и камера повторяет его точно, а сглаживается только ОТСТАВАНИЕ:
+    // раньше позиция сглаживалась и тут (0.015 с), и на скорости 20–40 м/с отставание
+    // скакало на 5–10 см вместе с длиной кадра — тело дрожало в кадре.
+    // Скорость камеры на переходах непрерывна, толчок прыжка входит в отставание.
+    void UpdateFollowPoint(Vector3 targetPoint, bool inFlight)
+    {
+        const float TeleportDistance = 5f; // за кадр: перенос на старт, а не движение
+        const float KickSpeed = 2f;        // скачок скорости тела за кадр: прыжок в воздухе
+
+        float dt = Time.deltaTime;
+        if (!_followInitialized || (targetPoint - _lastTargetPoint).sqrMagnitude > TeleportDistance * TeleportDistance)
+        {
+            _followPoint = targetPoint;
+            _followVelocity = Vector3.zero;
+            _followError = Vector3.zero;
+            _followErrorVelocity = Vector3.zero;
+            _lastTargetPoint = targetPoint;
+            _lastTargetVelocity = Vector3.zero;
+            _followInFlight = inFlight;
+            _followInitialized = true;
+            return;
+        }
+        if (dt <= 1e-5f)
+            return;
+
+        Vector3 targetVelocity = (targetPoint - _lastTargetPoint) / dt;
+        if (inFlight)
+        {
+            if (!_followInFlight)
+            {
+                _followError = _followPoint - _lastTargetPoint;
+                _followErrorVelocity = _followVelocity - targetVelocity;
+            }
+            else
+            {
+                Vector3 kick = targetVelocity - _lastTargetVelocity;
+                if (kick.sqrMagnitude > KickSpeed * KickSpeed)
+                    _followErrorVelocity -= kick;
+            }
+            _followError = Vector3.SmoothDamp(_followError, Vector3.zero, ref _followErrorVelocity, Mathf.Max(_flightSettleTime, 0.01f));
+            _followPoint = targetPoint + _followError;
+            _followVelocity = targetVelocity + _followErrorVelocity;
+        }
+        else if (_positionSmoothTime > 0f)
+            _followPoint = Vector3.SmoothDamp(_followPoint, targetPoint, ref _followVelocity, _positionSmoothTime);
+        else
+        {
+            _followPoint = targetPoint;
+            _followVelocity = targetVelocity;
+        }
+
+        _followInFlight = inFlight;
+        _lastTargetPoint = targetPoint;
+        _lastTargetVelocity = targetVelocity;
     }
 
     // On a downhill section the fixed behind-and-above offset can end up on the far
@@ -466,12 +526,19 @@ public class PlayerCamera : MonoBehaviour
         if (_slopePitchMargin < 0f || _targetBody == null)
             return 0f;
 
+        // Прыжок: наклон спуска держится, иначе камера на каждом прыжке опускалась и
+        // снова поднималась. В долгом полёте уходит к базовому.
         if (_targetView != null && !_targetView.IsOnSlide && !_targetView.IsAirborneHopNearSlide)
-            return 0f;
+            return _targetView.TimeSinceSlideContact < _flightPitchHoldTime ? _heldSlopePitch : 0f;
+        _heldSlopePitch = 0f;
 
         Vector3 velocity = _targetBody.linearVelocity;
         if (velocity.magnitude < 3f)
             return 0f;
+        // Крутизна самой горки, а не скорости тела: в момент посадки скорость ещё
+        // смотрит отвесно вниз, и камера на миг задиралась к виду сверху.
+        if (_targetView != null && _targetView.TryGetRideAheadTangent(0f, out Vector3 pathTangent))
+            velocity = pathTangent;
 
         float horizontal = new Vector2(velocity.x, velocity.z).magnitude;
         float slopeDown = Mathf.Atan2(-velocity.y, horizontal) * Mathf.Rad2Deg;
@@ -479,7 +546,8 @@ public class PlayerCamera : MonoBehaviour
             return 0f;
 
         float maxExtra = Mathf.Min(_occlusionPitchMax, 89f - _pitch);
-        return Mathf.Clamp(slopeDown + _slopePitchMargin - _pitch, 0f, maxExtra);
+        _heldSlopePitch = Mathf.Clamp(slopeDown + _slopePitchMargin - _pitch, 0f, maxExtra);
+        return _heldSlopePitch;
     }
 
     // Minimum height of the camera above the flume rim plane, m. Below the rim the
@@ -750,6 +818,9 @@ public class PlayerCamera : MonoBehaviour
         _hardBlockedRun = 0f;
         _extraPitch = 0f;
         _extraPitchVelocity = 0f;
+        _pitchGoal = 0f;
+        _pitchGoalVelocity = 0f;
+        _heldSlopePitch = 0f;
         _centerBias = Vector3.zero;
         _centerBiasVelocity = Vector3.zero;
         _rimLift = 0f;

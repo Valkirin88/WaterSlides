@@ -59,13 +59,13 @@ namespace WaterSlides
         [Min(1)] public int SlidesBehind = 1;
 
         [Header("Connection Between Slides")]
-        [Tooltip("Желаемая дистанция прыжка вдоль направления вылета с конца предыдущей горки (метры). Урезается, если на ней нельзя одновременно долететь с прыжком на медленном вылете и не долететь без прыжка на быстром (см. NoJumpMissSpeed).")]
+        [Tooltip("Желаемая дистанция прыжка вдоль направления вылета с конца предыдущей горки (метры). Меняется (7–24 м), если на ней нельзя одновременно долететь с прыжком на медленном вылете и не долететь без прыжка на быстром (см. NoJumpMissSpeed).")]
         public FloatRange JumpGap = new() { Min = 4f, Max = 9f };
 
         [Tooltip("Расчётная скорость вылета с горки, м/с. Игрок подтягивается к ней перед концом горки, и вход следующей ставится так, чтобы с ПРЫЖКОМ на этой скорости тело прошло чуть выше его края.")]
         [Min(3f)] public float AssumedExitSpeed = 14f;
 
-        [Tooltip("До какой скорости вылета (м/с) перелёт БЕЗ прыжка должен проходить под входом следующей горки. Недолёт честный: его создаёт место входа, полёт не притормаживается. Больше — прыжки короче, а входы выше.")]
+        [Tooltip("До какой скорости вылета (м/с) перелёт БЕЗ прыжка должен проходить под входом следующей горки. Недолёт честный: его создаёт место входа, полёт не притормаживается. Больше — прыжки короче, а входы выше (но не выше конца предыдущей горки).")]
         [Min(10f)] public float NoJumpMissSpeed = 28f;
 
         [Tooltip("Запас высоты над краем входа для прыжка на расчётной скорости, м (радиус тела плюс запас на поздний прыжок).")]
@@ -394,13 +394,22 @@ namespace WaterSlides
         // Место края входа следующей горки по НАСТОЯЩЕМУ концу построенной. Прыжок на
         // расчётной скорости проходит над краем с запасом EntryClearance, вылет без
         // прыжка даже на NoJumpMissSpeed — под ним. Если на желаемой дистанции такого
-        // зазора нет, дистанция укорачивается; иначе берётся лучшая из возможных.
+        // зазора нет, берётся ближайшая к желаемой, где он есть; иначе лучшая из возможных.
+        // Вход НИКОГДА не выше конца предыдущей горки (правило пользователя 26.12.2026).
+        // После задранного конца это важнее недолёта: там на большой скорости можно
+        // долететь и без прыжка.
         void PlaceNextEntry(Vector3 tangent, Vector3 up, ref float forward, ref float lateral,
             out float height, out float pitchDown)
         {
             const float MinDistance = 7f;
             // Радиус тела плюс запас: без прыжка тело не должно задеть край снизу.
             const float MissGap = 1f;
+            const float MaxDistance = 24f;
+            const float MaxEntryHeight = -0.3f;
+            // На задранном конце прыжок чуть раньше края теряет скорость и высоту, а вход
+            // почти вровень с концом: с обычным запасом на 16 м/с не хватало метра.
+            const float UphillClearance = 3f;
+            float clearance = tangent.y > 0f ? Mathf.Max(EntryClearance, UphillClearance) : EntryClearance;
             var player = FindFirstObjectByType<PlayerView>(FindObjectsInactive.Include);
             float jumpForce = player != null ? player.SlideJumpForce : 9f;
             float gravity = PlayerGravity();
@@ -410,9 +419,16 @@ namespace WaterSlides
             float wanted = Mathf.Max(forward, MinDistance);
             float best = wanted;
             float bestGap = float.NegativeInfinity;
-            for (float d = wanted; d >= MinDistance; d -= 0.5f)
+            float EntryHeight(float d) =>
+                Mathf.Min(ArcHeightAt(jumpVelocity, d, gravity) - clearance, MaxEntryHeight);
+
+            for (int k = 0; k <= 80; k++)
             {
-                float gap = ArcHeightAt(jumpVelocity, d, gravity) - EntryClearance - ArcHeightAt(missVelocity, d, gravity);
+                // Желаемая дистанция, затем по очереди короче и длиннее шагами 0.5 м.
+                float d = wanted + (k % 2 == 0 ? 0.5f : -0.5f) * ((k + 1) / 2);
+                if (k > 0 && (d < MinDistance || d > MaxDistance))
+                    continue;
+                float gap = EntryHeight(d) - ArcHeightAt(missVelocity, d, gravity);
                 if (gap > bestGap)
                 {
                     bestGap = gap;
@@ -422,9 +438,23 @@ namespace WaterSlides
                     break;
             }
 
+            // Задранный конец: полного недолёта на NoJumpMissSpeed нет ни на какой дистанции.
+            // Дальняя точка с запасом для прыжка требует прыжка на большинстве скоростей, а
+            // ближняя с той же оценкой пускала бы без прыжка уже с 14 м/с.
+            if (bestGap < MissGap && tangent.y > 0f)
+            {
+                for (float d = MaxDistance; d >= MinDistance; d -= 0.5f)
+                {
+                    if (ArcHeightAt(jumpVelocity, d, gravity) - clearance < MaxEntryHeight)
+                        continue;
+                    best = d;
+                    break;
+                }
+            }
+
             lateral *= best / Mathf.Max(forward, 0.01f);
             forward = best;
-            height = ArcHeightAt(jumpVelocity, best, gravity) - EntryClearance;
+            height = EntryHeight(best);
 
             // Вход положе падения прыжка: дуга входит в жёлоб сверху, а не снизу.
             float horizontal = Mathf.Max(new Vector2(jumpVelocity.x, jumpVelocity.z).magnitude, 0.5f);

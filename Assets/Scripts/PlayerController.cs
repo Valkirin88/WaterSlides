@@ -138,9 +138,8 @@ public class PlayerController
         }
         else if (Mathf.Abs(lateral) > 0.05f)
         {
-            // Key released: bleed the sideways speed off so the shift STOPS and the
-            // flight continues along the original heading instead of drifting
-            // diagonally into the landing.
+            // Руль отпущен. По умолчанию (Air Steer Damping 0) боковая скорость остаётся:
+            // полёт и дуга прицела идут туда, куда их повернули, а не обратно прямо.
             float decel = Mathf.Min(Settings.AirStrafeDamping, Mathf.Abs(lateral) / Time.fixedDeltaTime);
             _playerView.AddAirControlAcceleration(right * (-Mathf.Sign(lateral) * decel));
         }

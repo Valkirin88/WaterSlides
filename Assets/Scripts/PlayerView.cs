@@ -72,7 +72,7 @@ public class PlayerView : MonoBehaviour
     [SerializeField] float _maxSlideSpeed = 0f;
     [Tooltip("Минимальная скорость езды вдоль горки, м/с — ниже неё гравитация замедлить не может (подъёмы: тело никогда не скатывается назад; недостающую скорость докручивает «поток» с разгоном 25 м/с²). Зажатый тормоз S — осознанный выбор и может замедлять ниже минимума до полной остановки, но задний ход не начинается никогда. 0 — выключить.")]
     [SerializeField] float _minRideSpeed = 14f;
-    [Tooltip("«Сцепление» с жёлобом, м/с² — используется автотормозом перед поворотами и генератором трассы для расчёта честности поворотов: безопасная скорость поворота ≈ √(доля × сцепление × радиус).")]
+    [Tooltip("«Сцепление» с жёлобом, м/с² — используется автотормозом перед поворотами и генератором трассы для расчёта честности поворотов: безопасная скорость поворота ≈ √(доля × удержание поворота × радиус).")]
     [SerializeField] float _corneringGrip = 20f;
     [Tooltip("Доля сцепления, доступная езде БЕЗ ввода (0–1): автотормоз перед поворотом сбрасывает скорость до √(доля × сцепление × радиус). Меньше — осторожнее автотормоз; вылеты в поворотах начинаются на меньшей скорости.")]
     [SerializeField, Range(0f, 1f)] float _autoGripFraction = 0.8f;
@@ -85,7 +85,7 @@ public class PlayerView : MonoBehaviour
     [Tooltip("Трение на скате стенки, 1/с — гасит поперечную скорость, пока тело выше полосы пола. Короткий всплеск инерции (пересёк жёлоб и ткнулся в стенку) глохнет и тело сползает назад; вылетает за борт только ПОСТОЯННЫЙ перегон скорости в повороте (центробежная сила кормит подъём быстрее, чем трение гасит). Меньше — вылеты легче и быстрее: скорость подъёма по стенке = (центробежное − порог стенки) / это число.")]
     [SerializeField] float _wallClimbDamping = 3f;
     [Tooltip("Центробежный снос цели руля-ползунка: метров поперёк на каждый м/с² центробежного ускорения v²/R (и боковой гравитации на кренах). В повороте цель уезжает НАРУЖУ, и чтобы остаться в жёлобе, игрок должен увести палец внутрь поворота; без руля тело прижимается к наружной стенке и на скорости вылетает. Палец у внутренней стенки компенсирует около (ширина пола ÷ это число) м/с² — выше спасает только тормоз. 0 — регулятор держит тело у пальца с полной силой, и вылететь без руля нельзя (так было до 28.10.2026).")]
-    [SerializeField] float _cornerDriftPerAccel = 0.055f;
+    [SerializeField] float _cornerDriftPerAccel = 0.04f;
     [Tooltip("«Липкость» на перегибах профиля (открытый жёлоб). Тело отрывается от горки, когда на выпуклом изломе (резкий уход в спуск, гребень) центробежное v²·кривизна превышает прижим гравитации × это число. 1 — физически честно; больше — тело липнет к профилю сильнее (отрывы реже); меньше — отрывается охотнее.")]
     [SerializeField] float _crestStickiness = 1f;
     [Tooltip("Подскок с перегиба: какая доля скорости, набранной за подскок, остаётся после касания той же горки. 1 — вся (раньше серии подскоков разгоняли до 33–43 м/с и выносили на вираже), 0 — остаётся скорость отрыва. На прыжки между горками не влияет.")]
@@ -154,14 +154,14 @@ public class PlayerView : MonoBehaviour
     [SerializeField] float _slideJumpForce = 9f;
     [Tooltip("Прыжок, нажатый не раньше чем за столько секунд до края горки, срабатывает на самом краю. 0 — прыжок всегда сразу.")]
     [SerializeField, Min(0f)] float _lipJumpBuffer = 0.2f;
-    [Tooltip("Боковое ускорение A/D в воздухе, м/с² — в полёте манёвр должен быть заметно резче, чем на горке.")]
-    [SerializeField] float _airStrafeAcceleration = 45f;
+    [Tooltip("Боковое ускорение A/D в воздухе, м/с² (при пальце у края экрана). Меньше — руль в полёте мягче.")]
+    [SerializeField] float _airSteerAcceleration = 22f;
     [Tooltip("Скорость одиночного прыжка вверх в воздухе, м/с (один раз за полёт). Больше — выше подскок.")]
     [SerializeField] float _airJumpForce = 11f;
     [Tooltip("Потолок боковой скорости A/D в воздухе, м/с.")]
-    [SerializeField] float _maxAirStrafeSpeed = 14f;
-    [Tooltip("Гашение боковой скорости в воздухе после отпускания A/D, м/с² — стрейф останавливается, и полёт продолжается вдоль исходного направления схода с горки (движение вбок, а не поворот). 0 — накопленный боковой снос сохраняется до приземления.")]
-    [SerializeField] float _airStrafeDamping = 30f;
+    [SerializeField] float _airSteerMaxSpeed = 8f;
+    [Tooltip("Гашение боковой скорости в воздухе после отпускания A/D, м/с² . 0 — полёт (и дуга прицела) остаётся там, куда его повернули; больше — возвращается к направлению схода с горки.")]
+    [SerializeField, Min(0f)] float _airSteerDamping = 0f;
 
     PlayerController _controller;
     PlayerFlightRagdoll _flightRagdoll;
@@ -194,6 +194,8 @@ public class PlayerView : MonoBehaviour
     WaterSlideGenerator _crestHopSlide; // горка, с перегиба которой тело подскочило
     bool _jumpAtLip;                    // прыжок нажат у самого края, сработает на краю
     float _hopBaseSpeed;                // скорость отрыва подскока без ещё не стёкшего излишка
+    float _cornerHold;                  // сколько поперечной нагрузки держит текущая горка, м/с²
+    bool _gripLost;                     // нагрузка в повороте выше удержания
     float _hopExcess;                   // излишек скорости подскока, который ещё стекает
     // Сколько секунд тело пристёгнуто к текущей горке (0 в полёте).
     float _rideTime;
@@ -207,6 +209,7 @@ public class PlayerView : MonoBehaviour
     Vector3 _slideNormalTarget = Vector3.up;
     Vector3 _guideTangent = Vector3.forward;
     float _guideSuppressTimer;
+    Vector3 _velocityBeforeStep; // до шага физики: в контакте скорость к поверхности уже погашена
     float _timeSinceSlideContact = 999f;
     int _lastGuideIndex = -1;
     // Центр капсулы на прошлом шаге физики — начало отрезка свёртки (ловля горки).
@@ -392,10 +395,10 @@ public class PlayerView : MonoBehaviour
         SlideSteerForce = _slideSteerForce,
         MaxSlideSteerSpeed = _maxSlideSteerSpeed,
         SlideJumpForce = _slideJumpForce,
-        AirStrafeAcceleration = _airStrafeAcceleration,
-        AirStrafeDamping = _airStrafeDamping,
+        AirStrafeAcceleration = _airSteerAcceleration,
+        AirStrafeDamping = _airSteerDamping,
         AirJumpForce = _airJumpForce,
-        MaxAirStrafeSpeed = _maxAirStrafeSpeed,
+        MaxAirStrafeSpeed = _airSteerMaxSpeed,
         ThrottleAcceleration = _throttleAcceleration,
         BrakeAcceleration = _brakeAcceleration,
         MaxForwardSpeed = MaxRideSpeed
@@ -482,6 +485,7 @@ public class PlayerView : MonoBehaviour
         _hasLastSweepCenter = true;
         AlignBody();
         _controller?.FixedUpdate();
+        _velocityBeforeStep = _rigidbody.linearVelocity;
     }
 
     // Ловля горки свёрткой (жалоба 27.10.2026: «иногда пролетает сквозь горку при
@@ -516,14 +520,12 @@ public class PlayerView : MonoBehaviour
             var hit = _sweepHits[i];
             if (best != null && hit.distance >= bestHit.distance)
                 continue;
-            if (hit.collider == null || hit.collider == _ignoredSlideCollider)
+            if (hit.collider == null)
                 continue;
             var slide = GetSlideFrom(hit.collider);
             if (slide == null || !IsInnerSurfacePoint(slide, hit.point, hit.normal))
                 continue;
-            // Подавление после прыжка/вылета — только для СВОЕЙ горки: другая горка
-            // на пути — настоящее приземление.
-            if (_guideSuppressTimer > 0f && slide == _currentSlide)
+            if (IsLandingBlocked(slide, hit.collider, hit.normal, _rigidbody.linearVelocity))
                 continue;
             best = slide;
             bestHit = hit;
@@ -538,6 +540,25 @@ public class PlayerView : MonoBehaviour
         _rigidbody.position += targetCenter - center;
         AttachToSlide(best);
         return _riding;
+    }
+
+    // Пауза пристёгивания после прыжка/вылета нужна, только чтобы жёлоб не поймал
+    // тело в момент отрыва. Раньше она держалась весь срок (0.6–1.2 с), и если тело
+    // успевало вернуться на ту же горку, посадка не засчитывалась и оно проходило
+    // сквозь неё, хотя прицел был зелёным (26.12.2026). Тело, которое уже летит В
+    // поверхность, садится.
+    bool IsLandingBlocked(WaterSlideGenerator slide, Collider slideCollider, Vector3 normal, Vector3 velocity)
+    {
+        // Другая горка на пути — всегда настоящее приземление.
+        if (slide != _currentSlide)
+            return false;
+
+        // Вылет за борт: стенка своего жёлоба не ловит, его дно — ловит.
+        if (slideCollider == _ignoredSlideCollider)
+            return _timeSinceSlideContact < 0.3f || normal.y < 0.5f;
+
+        return _guideSuppressTimer > 0f
+            && (_timeSinceSlideContact < 0.12f || Vector3.Dot(velocity, normal) > -1f);
     }
 
     // Может ли тело из текущего положения и скорости ещё попасть на какую-нибудь
@@ -798,6 +819,31 @@ public class PlayerView : MonoBehaviour
             _flightRagdoll.AddAcceleration(acceleration);
     }
 
+    // Вернётся ли тело после отрыва с перегиба на свою горку, или она раньше кончится.
+    // Без этой проверки вылет с загнутого вниз конца считался подскоком, и 0.7 с тело
+    // держало у оси уже пройденного жёлоба вместо свободного руля (26.12.2026).
+    bool HopReturnsToSlide(IReadOnlyList<WaterSlideMeshBuilder.RideFrame> frames, int start)
+    {
+        Vector3 pos = GetBodyCenterWorld();
+        Vector3 vel = _rigidbody.linearVelocity;
+        float speed = Mathf.Max(new Vector2(vel.x, vel.z).magnitude, 1f);
+        float g = Physics.gravity.magnitude * GravityMultiplier;
+        float lift = (_capsule != null ? _capsule.radius : 0.35f) + _surfaceClearance;
+        float travelled = 0f;
+        for (int i = Mathf.Max(start, 0) + 1; i < frames.Count; i++)
+        {
+            Vector3 step = frames[i].Position - frames[i - 1].Position;
+            travelled += new Vector2(step.x, step.z).magnitude;
+            float t = travelled / speed;
+            if (t < 0.06f)
+                continue; // сразу после отрыва тело ещё у самой поверхности
+            float body = pos.y + vel.y * t - 0.5f * g * t * t;
+            if (body <= frames[i].Position.y + frames[i].Up.y * (lift - _currentSlide.FlumeDepth))
+                return true;
+        }
+        return false;
+    }
+
     // Поперечное ведение в подскоке к положению target (−1..1 ширины пола).
     public void GuideHop(float target)
     {
@@ -806,7 +852,8 @@ public class PlayerView : MonoBehaviour
             return;
 
         Vector3 pos = GetBodyCenterWorld();
-        var frame = frames[FindNearestFrame(frames, pos, 0, frames.Count - 1)];
+        int nearest = FindNearestFrame(frames, pos, 0, frames.Count - 1);
+        var frame = frames[nearest];
         Vector3 right = Vector3.ProjectOnPlane(Vector3.Cross(frame.Up, frame.Forward), Vector3.up);
         if (right.sqrMagnitude < 1e-4f)
             return;
@@ -814,6 +861,13 @@ public class PlayerView : MonoBehaviour
 
         float flatHalf = Mathf.Max(_crestHopSlide.RideHalfWidth - GetLateralBodyExtent(), 0.05f);
         float lateral = Vector3.Dot(pos - frame.Position, right);
+        // Жёлоба под телом больше нет (кончился или ушёл вбок) — дальше свободный полёт.
+        if (nearest >= frames.Count - 1 || Mathf.Abs(lateral) > _crestHopSlide.RideHalfWidth + 0.2f)
+        {
+            _crestHopSlide = null;
+            _crestHopTimer = 0f;
+            return;
+        }
         float desired = Mathf.Clamp((target * flatHalf - lateral) * 6f, -_maxSlideSteerSpeed, _maxSlideSteerSpeed);
         float accel = (desired - Vector3.Dot(_rigidbody.linearVelocity, right)) / 0.1f;
         AddAirControlAcceleration(right * Mathf.Clamp(accel, -_hopGuideAccel, _hopGuideAccel));
@@ -907,6 +961,9 @@ public class PlayerView : MonoBehaviour
         if (_autoCornerBrake > 0.001f && _rideSpeed > 6f)
         {
             float governor = ResolveCornerBrake(frames, _rideFrameIndex, _rideSpeed) * _autoCornerBrake;
+            // В красной зоне ассист отпускает: иначе он сам сбрасывал скорость к
+            // повороту, и красная шкала ничем не грозила. Тормозит игрок.
+            governor *= 1f - Mathf.InverseLerp(1f, 1.15f, _cornerDanger);
             // Кредитуем торможение, которое подъём уже даёт сам (gAlong < 0).
             governor += Mathf.Min(gAlong, 0f);
             if (governor > 0f)
@@ -953,14 +1010,23 @@ public class PlayerView : MonoBehaviour
                         return;
                     }
                     _guideTangent = tangent;
-                    _crestHopTimer = 0.7f;
                     // Тело, только что севшее с подскока и тут же отпущенное перегибом,
                     // ещё не ехало: оставляем ему его же скорость. Снап на касательную
                     // кадра (круче полёта на 10–15°) давал рывок 4 м/с за шаг.
                     float hopBase = Mathf.Max(_rideSpeed - _hopExcess, 0f);
                     DetachFromSlide(_rideTime < 0.05f ? _rigidbody.linearVelocity : ComposeRideVelocity(), 0.1f);
-                    _crestHopSlide = _currentSlide;
-                    _hopBaseSpeed = hopBase;
+                    if (HopReturnsToSlide(frames, _rideFrameIndex))
+                    {
+                        _crestHopTimer = 0.7f;
+                        _crestHopSlide = _currentSlide;
+                        _hopBaseSpeed = hopBase;
+                    }
+                    else
+                    {
+                        // Перегиб у самого конца — это вылет, а не подскок.
+                        _landingAssistSlide = NextSlide;
+                        _landingAssistJumped = false;
+                    }
                     return;
                 }
             }
@@ -993,11 +1059,14 @@ public class PlayerView : MonoBehaviour
 
             // Опасность поворота для HUD (см. CornerDanger). Удержание: палец до
             // упора внутрь компенсирует снос цели на 2·flatHalf/_cornerDriftPerAccel
-            // (≈32 м/с² при ширине пола 1.76 м), а сам скат стенки держит до
+            // (≈44 м/с² при ширине пола 1.76 м), а сам скат стенки держит до
             // gPress·_wallSlope (≈12 м/с²) — берётся большее. Спрос — на текущей
             // скорости по самому крутому участку в тормозном горизонте.
             if (_rideSpeed <= _minRideSpeed + 1f)
+            {
                 _cornerDanger = 0f;
+                _gripLost = false;
+            }
             else
             {
                 float hold = gPress * Mathf.Max(_wallSlope, 0f);
@@ -1005,8 +1074,12 @@ public class PlayerView : MonoBehaviour
                     hold = Mathf.Max(hold, 2f * flatHalf / _cornerDriftPerAccel);
                 else
                     hold = float.PositiveInfinity; // регулятор держит у пальца с полной силой
+                _cornerHold = hold;
                 float demand = MeasureCornerDemandAhead(frames, _rideFrameIndex, _rideSpeed);
-                demand = Mathf.Max(demand, _rideSpeed * _rideSpeed * Mathf.Abs(_smoothedCurvature));
+                float now = Mathf.Abs(centrifugal + gRight);
+                demand = Mathf.Max(demand, now);
+                // Нагрузка выше удержания прямо сейчас: стенка больше не держит (ниже).
+                _gripLost = now > hold || (_gripLost && now > hold * 0.7f);
                 _cornerDanger = float.IsInfinity(hold) ? 0f : demand / Mathf.Max(hold, 1f);
             }
 
@@ -1059,6 +1132,13 @@ public class PlayerView : MonoBehaviour
             float slope = SurfaceSlope(_rideLateral, flatHalf, profile);
             bool onWallBand = Mathf.Abs(_rideLateral) > flatHalf;
             float dampRate = onWallBand ? _wallClimbDamping : _lateralDamping;
+            // Сцепление сорвано (скорость выше предела этого поворота): скат и трение
+            // стенки не возвращают тело — красная шкала должна кончаться вылетом.
+            if (_gripLost && onWallBand && Mathf.Sign(centrifugal + gRight) == Mathf.Sign(_rideLateral))
+            {
+                slope = 0f;
+                dampRate = 0f;
+            }
             float damping = -_rideLateralVel * dampRate;
             float aExt = centrifugal + gRight + steerAccel + damping;
             float aLat = (aExt - gPress * slope) / (1f + slope * slope);
@@ -1457,40 +1537,30 @@ public class PlayerView : MonoBehaviour
     // на спусках они скорость почти не сбивают). Для подкраски скорости в HUD.
     float MeasureCornerDemandAhead(IReadOnlyList<WaterSlideMeshBuilder.RideFrame> frames, int startIndex, float speed)
     {
+        // Те же величины, что в UpdateRide: сглаженная по времени кривизна и боковая
+        // гравитация виража. Раньше прогноз брал пиковую кривизну на 1.2 м без виража
+        // и обещал вылет там, где настоящая нагрузка была вдвое меньше.
         float lookahead = Mathf.Max(speed * speed / (2f * Mathf.Max(_brakeAcceleration, 1f)) + 6f, speed * 2f);
         lookahead = Mathf.Min(lookahead, 60f);
-        float gEff = Physics.gravity.magnitude * GravityMultiplier;
+        Vector3 gravity = Physics.gravity * GravityMultiplier;
+        float gEff = gravity.magnitude;
         float minSq = _minRideSpeed * _minRideSpeed;
-        float demand = 0f;
-        float travelled = 0f;
-        float chunkDist = 0f;
         int i = Mathf.Clamp(startIndex, 0, frames.Count - 1);
         float y0 = frames[i].Position.y;
-        Vector3 chunkStartFwd = frames[i].Forward;
-        int j = i;
-        while (j + 1 < frames.Count && travelled < lookahead)
+        float smoothed = _smoothedCurvature;
+        float demand = 0f;
+        float travelled = 0f;
+        for (int j = i; j + 1 < frames.Count && travelled < lookahead; j++)
         {
             float step = Vector3.Distance(frames[j].Position, frames[j + 1].Position);
-            j++;
             travelled += step;
-            chunkDist += step;
-            if (chunkDist < 1.2f)
-                continue;
-
-            Vector3 up = frames[j].Up;
-            Vector3 a = Vector3.ProjectOnPlane(chunkStartFwd, up);
-            Vector3 b = Vector3.ProjectOnPlane(frames[j].Forward, up);
-            if (a.sqrMagnitude > 0.04f && b.sqrMagnitude > 0.04f)
-            {
-                float kappa = Vector3.Angle(a, b) * Mathf.Deg2Rad / chunkDist;
-                float speedSqThere = Mathf.Max(speed * speed + 2f * gEff * (y0 - frames[j].Position.y), minSq);
-                float need = speedSqThere * kappa;
-                if (need > demand)
-                    demand = need;
-            }
-
-            chunkStartFwd = frames[j].Forward;
-            chunkDist = 0f;
+            var frame = frames[j + 1];
+            Vector3 up = frame.Up;
+            float speedSq = Mathf.Max(speed * speed + 2f * gEff * (y0 - frame.Position.y), minSq);
+            float k = MeasureFlatCurvature(frames, j + 1, up);
+            smoothed = Mathf.Lerp(smoothed, k, 1f - Mathf.Exp(-10f * step / Mathf.Sqrt(speedSq)));
+            Vector3 right = Vector3.Cross(up, frame.Forward).normalized;
+            demand = Mathf.Max(demand, Mathf.Abs(Vector3.Dot(gravity, right) - speedSq * smoothed));
         }
         return demand;
     }
@@ -1502,7 +1572,10 @@ public class PlayerView : MonoBehaviour
     float ResolveCornerBrake(IReadOnlyList<WaterSlideMeshBuilder.RideFrame> frames, int startIndex, float speed)
     {
         float minSq = _minRideSpeed * _minRideSpeed;
-        float availableAuto = Mathf.Max(_corneringGrip * _autoGripFraction, 1f);
+        // Доля НАСТОЯЩЕГО удержания (как у шкалы скорости). Раньше бралось генераторное
+        // сцепление 20: ассист держал ~45 км/ч там, где поворот держит вдвое большую нагрузку.
+        float grip = _cornerHold > 0f && !float.IsInfinity(_cornerHold) ? _cornerHold : _corneringGrip;
+        float availableAuto = Mathf.Max(grip * _autoGripFraction, 1f);
         float lookahead = Mathf.Min(speed * speed / (2f * Mathf.Max(_brakeAcceleration, 1f)) + 6f, 60f);
 
         float travelled = 0f;
@@ -1689,6 +1762,8 @@ public class PlayerView : MonoBehaviour
         Landed?.Invoke(Mathf.Max(-Vector3.Dot(vel, up), 0f), _timeSinceSlideContact);
 
         _riding = true;
+        _guideSuppressTimer = 0f;
+        RestoreIgnoredSlideCollision();
         _landingAssistSlide = null;
         _rideTime = 0f;
         // Секунда защиты от вылета — только после НАСТОЯЩЕГО полёта. Короткий
@@ -1713,6 +1788,7 @@ public class PlayerView : MonoBehaviour
     void DetachFromSlide(Vector3 velocity, float suppress)
     {
         _riding = false;
+        _gripLost = false;
         _hasRimPlane = false;
         _crestHopSlide = null;
         _jumpAtLip = false;
@@ -1781,7 +1857,7 @@ public class PlayerView : MonoBehaviour
 
             forward.Normalize();
             var target = Quaternion.LookRotation(forward, normal);
-            SteerRotationTowards(Quaternion.Slerp(_rigidbody.rotation, target, _slideAlignSpeed * Time.fixedDeltaTime));
+            SteerRotationTowards(target, _slideAlignSpeed);
             return;
         }
 
@@ -1789,6 +1865,7 @@ public class PlayerView : MonoBehaviour
         // горки), чтобы тело легло плашмя, а не клюнуло в почти вертикальную скорость.
         if (!_hasSlideContactSinceSpawn)
         {
+            _alignAngularVelocity = Vector3.zero;
             _rigidbody.angularVelocity = Vector3.zero;
             return;
         }
@@ -1818,25 +1895,33 @@ public class PlayerView : MonoBehaviour
         }
 
         var airTarget = Quaternion.Euler(pitch, yaw, 0f);
-        SteerRotationTowards(Quaternion.Slerp(_rigidbody.rotation, airTarget, _slideAlignSpeed * 0.5f * Time.fixedDeltaTime));
+        SteerRotationTowards(airTarget, _slideAlignSpeed * 0.5f);
     }
 
     // Поворот тела ведётся ЗАДАНИЕМ угловой скорости, а не MoveRotation: для
     // динамического интерполируемого Rigidbody MoveRotation — телепорт мимо
     // интерполяции рендера (модель тикала при быстрой смене цели). Значение
     // перезаписывается каждый шаг — закрутка от контактов не живёт дольше шага.
-    void SteerRotationTowards(Quaternion desired)
+    // Скорость поворота набирается и гаснет плавно (критическое затухание, отставание
+    // в повороте то же 1/rate): раньше она сразу равнялась «ошибка × rate», и на
+    // прыжке или посадке тело рывком получало сотни °/с. Своё состояние, а не
+    // rigidbody.angularVelocity, — чтобы туда не попадала закрутка от контактов.
+    Vector3 _alignAngularVelocity;
+
+    void SteerRotationTowards(Quaternion desired, float rate)
     {
         (desired * Quaternion.Inverse(_rigidbody.rotation)).ToAngleAxis(out float angle, out Vector3 axis);
         if (angle > 180f)
             angle -= 360f;
-        if (Mathf.Abs(angle) < 1e-3f || float.IsInfinity(axis.x) || axis.sqrMagnitude < 1e-8f)
-        {
-            _rigidbody.angularVelocity = Vector3.zero;
-            return;
-        }
+        Vector3 error = Mathf.Abs(angle) < 1e-3f || float.IsInfinity(axis.x) || axis.sqrMagnitude < 1e-8f
+            ? Vector3.zero
+            : axis.normalized * (angle * Mathf.Deg2Rad);
 
-        _rigidbody.angularVelocity = axis.normalized * (angle * Mathf.Deg2Rad / Time.fixedDeltaTime);
+        float dt = Time.fixedDeltaTime;
+        float w = 2f * rate;
+        float damp = 1f + w * dt;
+        _alignAngularVelocity = (_alignAngularVelocity + error * (w * w * dt)) / (damp * damp);
+        _rigidbody.angularVelocity = _alignAngularVelocity;
     }
 
     // Направление с вертикальным углом не больше maxPitchDegrees; горизонтальный
@@ -1890,9 +1975,8 @@ public class PlayerView : MonoBehaviour
 
     void HandleSlideTouch(Collision collision)
     {
-        // Пока тело пристёгнуто, контакты не нужны (позу ведёт путь). Полёт с
-        // подавлением (прыжок/вылет) касания игнорирует — вылет должен состояться.
-        if (_riding || _guideSuppressTimer > 0f || _rigidbody == null)
+        // Пока тело пристёгнуто, контакты не нужны (позу ведёт путь).
+        if (_riding || _rigidbody == null)
             return;
 
         var slide = GetSlideFrom(collision.collider);
@@ -1903,7 +1987,30 @@ public class PlayerView : MonoBehaviour
         if (!IsInnerSurfaceContact(slide, collision))
             return;
 
+        if (collision.contactCount > 0
+            && IsLandingBlocked(slide, collision.collider, collision.GetContact(0).normal, _velocityBeforeStep))
+            return;
+
+        // Удар носом: за шаг центр тела мог уже уйти под поверхность. Без возврата
+        // наверх перегиб тут же отпускал тело, и оно падало из-под горки.
+        LiftAboveSurface(slide, collision.collider);
+
         AttachToSlide(slide);
+    }
+
+    void LiftAboveSurface(WaterSlideGenerator slide, Collider slideCollider)
+    {
+        if (!_hasLastSweepCenter)
+            return;
+        Vector3 center = GetBodyCenterWorld();
+        Vector3 motion = center - _lastSweepCenter;
+        float travelled = motion.magnitude;
+        if (travelled < 1e-4f
+            || !slideCollider.Raycast(new Ray(_lastSweepCenter, motion / travelled), out var hit, travelled)
+            || !IsInnerSurfacePoint(slide, hit.point, hit.normal))
+            return;
+        float radius = _capsule != null ? _capsule.radius : 0.35f;
+        _rigidbody.position += hit.point + hit.normal * (radius + _surfaceClearance) - center;
     }
 
     // Тело, прижатое к НАРУЖНОЙ стороне горки, пристёгивать нельзя. Коллайдер —
@@ -2280,6 +2387,10 @@ public class PlayerView : MonoBehaviour
         // (SteerRotationTowards) — рендер интерполирует её как физическое движение.
         _rigidbody.constraints = RigidbodyConstraints.None;
         _rigidbody.maxAngularVelocity = 50f;
+        // Удар о жёлоб не закручивает тело: при посадке и у стенки контакт за один шаг
+        // давал 400–900 °/с, а скрипт тут же возвращал тело назад — видимый рывок.
+        _rigidbody.inertiaTensorRotation = Quaternion.identity;
+        _rigidbody.inertiaTensor = Vector3.one * 1e6f;
         _rigidbody.useGravity = true;
 
         // Смягчение ударов о швы колец: пинок выталкивания из фасетки не больше

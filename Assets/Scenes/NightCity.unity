@@ -237137,7 +237137,7 @@ MonoBehaviour:
   _wallSlope: 0.7
   _lateralDamping: 0.5
   _wallClimbDamping: 3
-  _cornerDriftPerAccel: 0.055
+  _cornerDriftPerAccel: 0.04
   _crestStickiness: 1
   _landingContainTime: 1
   _landingSnapSpeedCap: 18
@@ -237200,7 +237200,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 6ba045dba71bd9c41827343674d3dfdd, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlayerFlightRagdoll
-  _flightRagdoll: 1
+  _flightRagdoll: 0
   _activationDelay: 0.08
   _blendDuration: 0.25
   _limbSwingLimit: 80

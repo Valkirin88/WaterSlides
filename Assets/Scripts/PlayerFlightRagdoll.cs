@@ -22,7 +22,7 @@ public class PlayerFlightRagdoll : MonoBehaviour
     public bool IsActive => _active;
 
     [Tooltip("Рэгдол в ПОЛЁТЕ: в настоящем полёте между горками кукла обмякает и болтается от шеи вниз. Выкл — в полёте продолжает играть анимация (аниматор). Можно переключать прямо в Play Mode: при выключении в воздухе кукла сразу возвращается к анимации. На режим «рэгдол всегда» не влияет.")]
-    [SerializeField] bool _flightRagdoll = true;
+    [SerializeField] bool _flightRagdoll = false;
     [Tooltip("Задержка после отрыва от горки, сек — короткие подскоки на швах и гребнях не включают ragdoll.")]
     [SerializeField] float _activationDelay = 0.25f;
     [Tooltip("Время возврата из ragdoll в анимацию после приземления, сек.")]
